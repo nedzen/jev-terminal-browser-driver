@@ -71,8 +71,22 @@ def _send_locked(method, session_id=None, **params) -> dict:
     payload = {"id": message_id, "method": method, "params": params}
     if session_id:
         payload["sessionId"] = session_id
-    _ws.send(json.dumps(payload))
+    try:
+        _ws.send(json.dumps(payload))
+    except websocket.WebSocketException as exc:
+        raise _connection_fault(method, exc) from None
     return _recv_until(_ws, message_id)
+
+
+def _connection_fault(method: str, exc: BaseException) -> RuntimeError:
+    """The browser went away. One error type, so the driver reports instead of crashing.
+
+    `drive` and `read` catch (ValueError, RuntimeError, TimeoutError) and answer with a
+    blocked result. A raw websocket exception is outside that contract: killing the
+    browser mid-run used to print a traceback and leave the caller with
+    `status: blocked, error: null`, which read like the goal had simply failed.
+    """
+    return RuntimeError(f"CDP connection lost during {method} ({type(exc).__name__})")
 
 
 def connect(url: str | None = None) -> None:
@@ -83,7 +97,10 @@ def connect(url: str | None = None) -> None:
         url = (LAST or discover()).ws_url
     with _lock:
         if _ws is None:
-            _ws = websocket.create_connection(url, timeout=30, suppress_origin=True)
+            try:
+                _ws = websocket.create_connection(url, timeout=30, suppress_origin=True)
+            except websocket.WebSocketException as exc:
+                raise _connection_fault("connect", exc) from None
         if not _discover_enabled:
             reply = _send_locked("Target.setDiscoverTargets", discover=True)
             if reply.get("error"):
@@ -93,7 +110,10 @@ def connect(url: str | None = None) -> None:
 
 def _recv_until(ws, message_id: int) -> dict:
     while True:
-        raw = ws.recv()
+        try:
+            raw = ws.recv()
+        except websocket.WebSocketException as exc:
+            raise _connection_fault("recv", exc) from None
         msg = json.loads(raw)
         if msg.get("id") == message_id:
             return msg

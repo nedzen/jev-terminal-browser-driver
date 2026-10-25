@@ -53,6 +53,34 @@ def test_cdp_error_raises_runtime_error(monkeypatch):
         cdp_mod.cdp("Runtime.evaluate", session_id="s", expression="1")
 
 
+def test_a_closed_socket_is_a_runtime_error_not_a_websocket_exception(monkeypatch):
+    """Killing the browser mid-run closed the socket under `_ws.send`. The raw
+    WebSocketConnectionClosedException escaped the driver's catch list, so the run
+    printed a traceback and the caller saw `status: blocked, error: null`."""
+    import websocket
+
+    dead = Mock()
+    dead.send = Mock(side_effect=websocket.WebSocketConnectionClosedException("socket is already closed."))
+    monkeypatch.setattr(cdp_mod, "_ws", dead)
+    monkeypatch.setattr(cdp_mod, "_next_id", 0)
+
+    with pytest.raises(RuntimeError, match="CDP connection lost during Runtime.evaluate"):
+        cdp_mod.cdp("Runtime.evaluate", session_id="s", expression="1")
+
+
+def test_a_dead_socket_on_recv_is_the_same_runtime_error(monkeypatch):
+    import websocket
+
+    dead = Mock()
+    dead.send = Mock()
+    dead.recv = Mock(side_effect=websocket.WebSocketConnectionClosedException("socket is already closed."))
+    monkeypatch.setattr(cdp_mod, "_ws", dead)
+    monkeypatch.setattr(cdp_mod, "_next_id", 0)
+
+    with pytest.raises(RuntimeError, match="CDP connection lost during recv"):
+        cdp_mod.cdp("Runtime.evaluate", session_id="s", expression="1")
+
+
 def test_select_interrupt_is_runtime_error_not_stale(monkeypatch):
     import jev_driver.ops as ops
 
