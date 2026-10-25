@@ -57,6 +57,27 @@ REASON_WHY = {
 }
 
 
+def why_text(status, decision, history, reason=None) -> str:
+    """Operator-facing why for a stop, or for a model DONE/BLOCKED."""
+    if reason in REASON_WHY:
+        return REASON_WHY[reason]
+    decision = decision or {}
+    if status == "done":
+        return "Model chose DONE. Confirm the page; DONE is not proof the goal happened."
+    if status == "blocked" and (decision.get("choice") == "BLOCKED" or decision.get("operation") == "BLOCKED"):
+        return REASON_WHY["model_blocked"]
+    last3 = (history or [])[-3:]
+    if (
+        status == "blocked"
+        and len(last3) == 3
+        and all(item.get("page_changed") is False and item.get("kind") != "wait" for item in last3)
+    ):
+        return "Stopped: three actions in a row left the page unchanged."
+    if status == "blocked":
+        return "Stopped before the goal was visibly done."
+    return ""
+
+
 def _is_sentence(line: str) -> bool:
     words = line.split()
     if len(words) < 4:
