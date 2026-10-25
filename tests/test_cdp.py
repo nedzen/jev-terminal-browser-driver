@@ -130,3 +130,16 @@ def test_pointer_input_takes_the_overlay_out_of_the_hit_test(monkeypatch):
     on = next(i for i, expr in marks if "classList.remove('jx')" in expr)
     clicks = [i for i, (method, _params) in enumerate(sent) if method == "Input.dispatchMouseEvent"]
     assert off < clicks[0] and on > clicks[-1], "input was dispatched with the overlay still on top"
+
+
+def test_a_broken_pipe_is_the_same_runtime_error(monkeypatch):
+    """Observed: SIGKILL on the browser made `_ws.send` raise BrokenPipeError, an
+    OSError outside the websocket-exception catch. Same traceback, same silent
+    `blocked, error: null`."""
+    dead = Mock()
+    dead.send = Mock(side_effect=BrokenPipeError(32, "Broken pipe"))
+    monkeypatch.setattr(cdp_mod, "_ws", dead)
+    monkeypatch.setattr(cdp_mod, "_next_id", 0)
+
+    with pytest.raises(RuntimeError, match="CDP connection lost during Runtime.evaluate"):
+        cdp_mod.cdp("Runtime.evaluate", session_id="s", expression="1")

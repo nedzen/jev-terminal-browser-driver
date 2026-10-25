@@ -73,7 +73,9 @@ def _send_locked(method, session_id=None, **params) -> dict:
         payload["sessionId"] = session_id
     try:
         _ws.send(json.dumps(payload))
-    except websocket.WebSocketException as exc:
+    except (websocket.WebSocketException, OSError) as exc:
+        # A killed browser surfaces as either: a closed websocket or a broken pipe
+        # (BrokenPipeError is an OSError, and escaped the narrower catch).
         raise _connection_fault(method, exc) from None
     return _recv_until(_ws, message_id)
 
@@ -99,7 +101,7 @@ def connect(url: str | None = None) -> None:
         if _ws is None:
             try:
                 _ws = websocket.create_connection(url, timeout=30, suppress_origin=True)
-            except websocket.WebSocketException as exc:
+            except (websocket.WebSocketException, OSError) as exc:
                 raise _connection_fault("connect", exc) from None
         if not _discover_enabled:
             reply = _send_locked("Target.setDiscoverTargets", discover=True)
@@ -112,7 +114,7 @@ def _recv_until(ws, message_id: int) -> dict:
     while True:
         try:
             raw = ws.recv()
-        except websocket.WebSocketException as exc:
+        except (websocket.WebSocketException, OSError) as exc:
             raise _connection_fault("recv", exc) from None
         msg = json.loads(raw)
         if msg.get("id") == message_id:
