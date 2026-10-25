@@ -169,7 +169,7 @@ READ_SCHEMA = {"name": "read", "description": READ_DESCRIPTION, "parameters": RE
 STATUS_DESCRIPTION = (
     "Report whether this machine can drive a browser at all. Takes no arguments. "
     "It opens no browser, spends nothing, and never returns key material: every field is "
-    "ok or missing. Fields: decision_key, terminal_browser, driver_home, python_env, "
+    "ok or missing. Fields: decision_key, terminal_browser, package, "
     "plus ready (true only when all pass), missing (the failing fields), and fixes (what to do). "
     "Call it when drive fails, or once before a run when setup is unknown. "
     "Do not call it in a loop; it does not change."

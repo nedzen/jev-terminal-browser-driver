@@ -16,19 +16,32 @@ scripts/live/           S-batch harness + manifests/ (lab; not packaged)
 jev_driver/
   mcp.py                stdio MCP server (entry point: wwwdrive-mcp)
   read_cli.py           read CLI (entry point: wwwdrive-read)
-  cli.py                argparse; discover / lease / open / tick helpers
-  drive_agent.py        observe→decide→act loop, finish/stop gates, HUD
+  cli.py                argparse; entry orchestration; tick-row assembly
+  drive_agent.py        DriveAgent: one tick (observe→decide→act), command dispatch
+  gates.py              FinishGates: the finish/stop gate and its side effects
+  act_retry.py          RetryMethods: stale-page retries, click undo guards
+  hud.py                HudPaint: overlay payload, install/paint/restore
+  settle.py             PageSettle: navigation, settle, guarded in-page read, StalePage
   agent.py              compatibility alias: Agent = DriveAgent
-  readiness.py          DONE thresholds, end_state_reached, Evidence+verdict()
-  browser.py            Browser class; re-exports lease / probe / ops
+  readiness.py          DONE thresholds, goal evidence, Evidence + verdict() + why_text()
+  browser.py            Browser class; one documented re-export block
   lease.py              tab lease, last-page memory, tab-open helpers
   probe.py              fingerprinting, read-only freshness probe
   ops.py                CDP read/act executor (browser_operation)
-  discover.py           provision pane (cmux-first, else terminal-browser --split)
-  instances.py          herdr/root-terminal placement rule (refuses nesting)
-  model.py              Jev choose() + typing helper
+  discover.py           find or provision a pane (cmux-first, else --split)
+  instances.py          root-terminal rule + every CMUX_*/HERDR_* environment read
+  model.py              request assembly, decision record, text helper
+  model_wire.py         HTTP client, endpoints, validators, response reader
   questions.py          decision protocol text
 ```
+
+Module size: everything above is under ~400 lines except three, which are
+aggregation points rather than single responsibilities — `cli.py` (entry
+orchestration + tick-row assembly + the lease helpers both CLIs share),
+`discover.py` (discovery *and* provisioning, and the module every platform test
+patches by name), and `readiness.py` (the gate's thresholds, word lists, evidence
+model, and verdict in one place, deliberately kept together so a rule cannot be
+read apart from the test that pins it).
 
 Dependency rule: `plugin/core/` must stay stdlib-only (`tests/test_core.py`
 AST-walks it). `jev_driver` may import `plugin.core`; Hermes must not need
@@ -43,12 +56,17 @@ AST-walks it). `jev_driver` may import `plugin.core`; Hermes must not need
 3. **Decide** — Jev returns one operation + target (DONE / BLOCKED / click / …).
 4. **Act** — real CDP input; stale-page retry once; denylist skips consequential
    labels.
-5. **Finish gates** (`readiness.verdict` + `DriveAgent` I/O):
+5. **Finish gates** (`readiness.verdict` + `gates.FinishGates` I/O):
    - two consecutive degenerate spreads → `low_confidence`
    - weak / zero-action DONE → reject; driver may auto-scroll (`history.auto`)
    - BLOCKED → look further (≤3 scrolls) or `end_state_reached` rescue
 6. **Result** — `plugin.core.result.compact_result` folds tick rows; stop taxonomy
    in `stopped_reason()`.
+
+The code follows the same split: `drive_agent.DriveAgent` runs the tick and
+dispatches commands, `gates.FinishGates` is the one place a status becomes done or
+blocked, `act_retry.RetryMethods` owns stale-page recovery, `hud.HudPaint` owns the
+overlay, and `settle.PageSettle` owns navigation and waiting.
 
 ## Finish / stop gates
 

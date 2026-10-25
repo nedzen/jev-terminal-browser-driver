@@ -99,12 +99,19 @@ git; this file keeps the *why* that product code no longer narrates.
 
 ### D11 — Module seams
 
-- **Decision:** `browser.py` + `lease` / `probe` / `ops`; `DriveAgent` owns the
-  loop (`agent.py` is `Agent = DriveAgent`); drop unused live `regress` /
-  baseline path.
-- **Why:** Reviewable seams; one loop owner; less dead surface.
+- **Decision:** `browser.py` + `lease` / `probe` / `ops` / `settle` (navigation
+  and waiting) / `hud` (payload + painter); `DriveAgent` owns the tick and the
+  command (`agent.py` is `Agent = DriveAgent`); `gates.FinishGates` owns the
+  finish/stop gate and its side effects; `act_retry` owns stale retries and the
+  click undo guards; `model.py` assembles the request and `model_wire.py` owns
+  HTTP, endpoints, and response validation; `instances.py` owns every
+  `CMUX_*`/`HERDR_*` read. Drop unused live `regress` / baseline path.
+- **Why:** Reviewable seams; one loop owner; one gate owner; one environment
+  reader; less dead surface. The gate bodies were moved unchanged — a refactor
+  of the loop must not retune a failure mode that was expensive to find.
 - **Rejected:** Production reaper without a caller; keeping dual Agent/
-  DriveAgent as separate upstream-verbatim forever.
+  DriveAgent as separate upstream-verbatim forever; hoisting the decision rules
+  to a shared top-level key (the endpoint rejects unknown sibling keys).
 
 ### D12 — Drop the product's fleet forensics
 

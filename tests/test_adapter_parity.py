@@ -51,3 +51,18 @@ def test_status_tool_takes_no_args_and_every_check_names_a_fix(mcp_mod):
     assert "status" in tools
     assert STATUS_PARAMETERS == {"type": "object", "additionalProperties": False, "properties": {}}
     assert set(CHECKS) <= set(FIXES)
+
+
+def test_the_status_description_names_the_checks_the_tool_returns():
+    """The one string an agent reads before calling must match the result it gets.
+
+    `preflight.py` renamed its checks (`driver_home`/`python_env` became `package`
+    in 1.2.0); the description kept promising the old fields, so a caller was told
+    to expect keys the tool never returns.
+    """
+    from jev_driver.preflight import CHECKS
+
+    for name in CHECKS:
+        assert name in STATUS_DESCRIPTION, name
+    assert "driver_home" not in STATUS_DESCRIPTION
+    assert "python_env" not in STATUS_DESCRIPTION
