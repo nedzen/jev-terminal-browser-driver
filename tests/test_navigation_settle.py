@@ -99,9 +99,11 @@ def test_a_failed_navigation_in_a_drive_reports_blocked_not_a_traceback(monkeypa
         lambda *_a, **_k: ({"tab": "new", "target_id": None, "navigate": True, "continuity": None,
                             "agent_url": "http://127.0.0.1:9/"}, None),
     )
-    monkeypatch.setattr(
-        cli, "_open_agent", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("Navigation failed: net::ERR_CONNECTION_REFUSED"))
-    )
+
+    def open_agent_raises(*_a, **_k):
+        raise RuntimeError("Navigation failed: net::ERR_CONNECTION_REFUSED")
+
+    monkeypatch.setattr(cli, "_open_agent", open_agent_raises)
     monkeypatch.setattr(cli, "write_event", lambda *_a, **_k: None)
 
     code = cli._drive(args)
