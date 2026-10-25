@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -63,8 +64,39 @@ def _is_sentence(line: str) -> bool:
     return line.endswith((".", "!", "?")) or ". " in line or "! " in line or "? " in line
 
 
+# Lines of a JSON document: an opening quote/brace, or a `"key": value` pair. Used
+# only when the full body cannot be parsed because the snapshot capped it.
+_JSON_LINE = re.compile(r'^\s*["\[\]{}]|^\s*"[^"]*"\s*:|\s:\s')
+
+
+def structured_payload(text: str | None) -> bool:
+    """True when the visible text is a machine document (a JSON value), not a shell.
+
+    httpbin's form response is one JSON value whose whole body is lines like
+    ``"custname": "Jev Diag"`` — short fragments with no sentence, exactly the shape a
+    not-yet-rendered page has. The task was done and the drive reported blocked on it.
+
+    Page text is capped at 6000 characters upstream, so a large document can arrive
+    truncated mid-value: fall back to the line shape, which survives the cut.
+    """
+    body = (text or "").strip()
+    if not body.startswith(("{", "[")):
+        return False
+    try:
+        return isinstance(json.loads(body), (dict, list))
+    except ValueError:
+        pass
+    lines = [line for line in body.splitlines() if line.strip()]
+    if len(lines) < 3:
+        return False
+    # The last line may be cut mid-value; every other line must look like JSON.
+    return all(_JSON_LINE.search(line) for line in lines[:-1])
+
+
 def page_is_shell(text: str | None) -> bool:
     """True when visible text is empty or only short labels (no sentence yet)."""
+    if structured_payload(text):
+        return False
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     if not lines:
         return True
