@@ -148,6 +148,37 @@ def _page_still_a_shell(browser) -> bool:
     return page_is_shell(text)
 
 
+# Two samples 200ms apart: is the document still arriving, or is this the page?
+STILL_WORKING_JS = """(async () => {
+  // jev-working
+  const sample = () => [document.readyState,
+    document.body ? document.body.textContent.length : 0,
+    (performance.getEntriesByType('resource') || []).length];
+  const before = sample();
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const after = sample();
+  return before[0] !== 'complete' || before.join('|') !== after.join('|');
+})()"""
+
+
+def _page_still_working(browser) -> bool:
+    """True when the page is still changing, so one more settle could find content.
+
+    An empty answer from a finished document — a 404 with no body, a PDF viewer, a
+    script that found no rows — is not a slow page: settling on it costs the full
+    10s cap and returns the same nothing, twice. Look again only when something moved.
+
+    Unknown is not evidence of a finished page, so a probe that fails looks again.
+    """
+    try:
+        response = browser.call(
+            "Runtime.evaluate", expression=STILL_WORKING_JS, returnByValue=True, awaitPromise=True
+        )
+    except Exception:
+        return True
+    return (response or {}).get("result", {}).get("value") is True
+
+
 def read_page(browser, script: str | None, scrolls: int) -> dict:
     """Read the page, refusing to accept a shell as the answer.
 
@@ -160,6 +191,8 @@ def read_page(browser, script: str | None, scrolls: int) -> dict:
     settle = getattr(browser, "_settle", None)
     for _attempt in range(2):
         if not callable(settle) or not (_is_empty_read(result) or _page_still_a_shell(browser)):
+            break
+        if not _page_still_working(browser):
             break
         settle()
         result = _read_once(browser, script, scrolls)

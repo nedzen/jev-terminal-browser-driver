@@ -124,14 +124,18 @@ def test_the_settle_wait_is_bounded_and_needs_text_on_the_page():
 class FakePage:
     """A page whose extractions return canned values, and that renders when settled."""
 
-    def __init__(self, values, text="https://example.test/"):
+    def __init__(self, values, text="https://example.test/", *, working=True):
         self.values = list(values)
         self.text = text
+        self.working = working
         self.extractions = []
         self.settles = 0
 
     def call(self, method, **params):
-        self.extractions.append(str(params.get("expression") or ""))
+        expression = str(params.get("expression") or "")
+        if "jev-working" in expression:
+            return {"result": {"value": self.working}}
+        self.extractions.append(expression)
         value = self.values.pop(0) if self.values else {}
         return {"result": {"value": value}}
 
@@ -143,6 +147,19 @@ class FakePage:
     def _settle(self):
         self.settles += 1
         self.text = "The timeline is here with posts and a sentence that reads like content."
+
+
+def test_an_empty_read_on_a_finished_page_does_not_settle_again():
+    """A 404 with no body, or a PDF viewer, answers nothing and then holds still. The
+    settle can only pay its full 10s cap to find the same nothing (three reads on a
+    PDF took 67s). Pay once and return the answer."""
+    page = FakePage([{"json": json.dumps({})}], text="", working=False)
+
+    result = read_page(page, "return {};", 0)
+
+    assert page.settles == 0
+    assert len(page.extractions) == 1
+    assert result["success"] is True
 
 
 def test_an_empty_read_settles_and_looks_again():
