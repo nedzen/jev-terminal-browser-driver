@@ -35,6 +35,10 @@ only rules that still affect the product or how you test it.
 6. **Env isolation:** tests asserting routing must clear `CMUX_*` / `HERDR_*`.
 7. **Ledger-before-gate is forbidden** — record outcomes when the gate closes.
 8. **W-tier** owner-held; **X-tier** never automated.
+9. **A running terminal-browser poisons the gate.** With an instance up,
+   `test_watch` and `test_lifecycle` fail (discovery reuses the live browser
+   instead of spawning), and the failures look like regressions. Run
+   `terminal-browser shutdown` before `uv run pytest`, or check this first.
 
 ## Reviewer posture
 
