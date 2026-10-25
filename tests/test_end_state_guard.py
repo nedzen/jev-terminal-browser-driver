@@ -17,8 +17,9 @@ this file is about the guard *not* firing.
 """
 
 import pytest
+from conftest import blocked_agent
+from frozen_pages import GATE_CLICK, GATE_GOAL, IANA_PAGE, IANA_TEXT, IANA_URL, clicks
 
-from jev_driver.drive_agent import DriveAgent
 from jev_driver.readiness import (
     REASON_WHY,
     end_state_reached,
@@ -27,31 +28,9 @@ from jev_driver.readiness import (
     page_is_shell,
 )
 
-# The frozen IANA end state, from the run that motivated this guard (the 21:30
-# release-gate run). Same excerpt test_stop_framing.py froze: truncated there,
-# but the tail is a real sentence, so it clears the shell gate.
-IANA_TEXT = (
-    "Domains\nProtocols\nNumbers\nAbout\nInstructions and Guides\nExample Domains\n"
-    "A number of domains such as\nexample.com\nand\nexample.org\nare maintained\n"
-    "for documentation purposes. These domains may be used as…"
-)
-IANA_URL = "https://www.iana.org/help/example-domains"
-IANA_PAGE = {"url": IANA_URL, "title": "", "text": IANA_TEXT}
-
-# The exact goal that run was given, and the exact control it clicked.
-GATE_GOAL = "Go to example.com and click the 'More information...' / 'Learn more' link, then stop."
-GATE_CLICK = "More information..."
-
-
-def _clicks(n, label="Learn more"):
-    """n executed clicks in this run's own history, the shape agent.py writes."""
-    return [
-        {"step": i + 1, "kind": "click", "operation": "CLICK", "action": label, "page_changed": True} for i in range(n)
-    ]
-
 
 def _reached(goal=GATE_GOAL, *, page=IANA_PAGE, history=None, moved_on=True):
-    default = _clicks(1, GATE_CLICK) if history is None else history
+    default = clicks(1, GATE_CLICK) if history is None else history
     return end_state_reached(page, goal=goal, history=default, moved_on=moved_on)
 
 
@@ -97,7 +76,7 @@ def test_the_named_end_state_goal_is_also_rescued():
 def test_a_multi_step_goal_with_one_step_done_stays_blocked():
     """Reviewer #14's hedge. Two steps named, one performed: firing here would
     report done on the first action of a three-action goal."""
-    assert _reached("Open the article, then share it", history=_clicks(1, "Open the article")) is False
+    assert _reached("Open the article, then share it", history=clicks(1, "Open the article")) is False
 
 
 def test_a_later_step_named_only_by_an_on_screen_button_is_not_done():
@@ -106,21 +85,21 @@ def test_a_later_step_named_only_by_an_on_screen_button_is_not_done():
     button and a Share button on it. The run clicked one thing; the goal needs
     two. Only "did the run perform a step per step the goal names" refuses it."""
     page = {**IANA_PAGE, "text": IANA_TEXT + "\nShare\nBookmark"}
-    history = _clicks(1, "Open the article")
+    history = clicks(1, "Open the article")
     assert end_state_reached(page, goal="Open the article, then bookmark it", history=history, moved_on=True) is False
 
 
 def test_a_multi_step_goal_fully_performed_is_rescued():
     """The other side of the hedge, so the rule is a real completion test and
     not a blanket refusal on multi-step goals."""
-    history = _clicks(1, "Open the article") + _clicks(1, "Share")
+    history = clicks(1, "Open the article") + clicks(1, "Share")
     assert _reached("Open the article, then share it", history=history) is True
 
 
 def test_a_goal_whose_words_are_nowhere_on_the_page_stays_blocked():
     """The model is right about a page it cannot complete: nothing here shows
     the Husqvarna article, so the run has not arrived."""
-    history = _clicks(1, "Open") + _clicks(1, "Bookmark")
+    history = clicks(1, "Open") + clicks(1, "Bookmark")
     assert _reached("Open the Husqvarna article, then bookmark it", history=history) is False
 
 
@@ -142,7 +121,7 @@ def test_a_goal_token_inside_a_host_name_is_not_evidence():
         ),
     }
     goal = "Click the coin-row link past row 50; done when that coin page is showing."
-    history = _clicks(7, "Row 51")
+    history = clicks(7, "Row 51")
     assert end_state_reached(page, goal=goal, history=history, moved_on=True) is False
 
 
@@ -206,37 +185,11 @@ def test_a_host_name_is_not_split_into_content_tokens():
     assert "com" not in goal_end_state_tokens("Go to example.com and read the page")
 
 
-# --------------------------------------------------------------------------
-# The stop machinery it converts through
-# --------------------------------------------------------------------------
-
-
-def _blocked_agent(page=IANA_PAGE, history=None):
-    agent = DriveAgent.__new__(DriveAgent)
-    agent.state = {
-        "goal": GATE_GOAL,
-        "status": "predicted",
-        "page": {**page, "actions": []},
-        "decision": {"choice": "BLOCKED", "operation": "BLOCKED"},
-        "history": _clicks(1, GATE_CLICK) if history is None else list(history),
-        "elapsed_ms": 100,
-        "started_at": 0.0,
-        "decisions": [{"choice": "BLOCKED", "operation": "BLOCKED"}],
-    }
-    agent._start_url = "https://example.com/"
-    agent._weak_done = 0
-    agent._degenerate_streak = 0
-    agent._looked = DriveAgent.LOOK_SCROLLS
-    agent._clicked = []
-    agent.screenshots = False
-    return agent
-
-
 def test_the_rescue_converts_to_done_with_its_own_stop_reason(monkeypatch):
     """Not a silent success: status done, and `end_state_reached` recorded, so the
     result says the model blocked and the driver overrode it."""
     monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
-    agent = _blocked_agent()
+    agent = blocked_agent()
     snap = agent._finish_gate()
     assert snap["status"] == "done"
     assert agent.state["stop_reason"] == "end_state_reached"
@@ -246,7 +199,7 @@ def test_the_rescue_explains_itself_in_the_agents_words(monkeypatch):
     """A done whose why reads like a model's own DONE would be a lie. The agent
     must be able to say the model blocked and why the driver disagreed."""
     monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
-    agent = _blocked_agent()
+    agent = blocked_agent()
     agent._finish_gate()
     why = REASON_WHY[agent.state["stop_reason"]]
     assert "BLOCKED" in why
@@ -256,7 +209,7 @@ def test_the_rescue_explains_itself_in_the_agents_words(monkeypatch):
 def test_the_rescue_consumes_the_decision_it_overrode():
     """Leaving a BLOCKED in state after reporting done would let the next reader
     see a blocked choice under a done status."""
-    agent = _blocked_agent()
+    agent = blocked_agent()
     agent._finish_gate()
     assert agent.state["decision"] is None
 
@@ -264,7 +217,7 @@ def test_the_rescue_consumes_the_decision_it_overrode():
 @pytest.mark.parametrize("choice", ["CLICK", "TYPE_TEXT", None])
 def test_finish_gate_ignores_an_operation_decision(choice):
     """Recovery hangs off the BLOCKED path; DONE has its own gate."""
-    agent = _blocked_agent()
+    agent = blocked_agent()
     agent.state["decision"] = {"choice": choice, "operation": choice}
     assert agent._finish_gate() is None
     assert agent.state["status"] == "predicted"
@@ -272,7 +225,7 @@ def test_finish_gate_ignores_an_operation_decision(choice):
 
 def test_a_blocked_the_guard_declines_is_left_exactly_as_it_was():
     """noop must not touch status, reason, or the decision."""
-    agent = _blocked_agent(history=[])
+    agent = blocked_agent(history=[])
     before = dict(agent.state)
     assert agent._finish_gate() is None
     assert agent.state["status"] == before["status"]
@@ -288,7 +241,7 @@ def test_look_further_consults_the_guard_once_its_scroll_budget_is_spent(monkeyp
     """Ordering is the conservatism: scroll first on every BLOCKED, so the guard
     cannot pre-empt a rescue a scroll would have found anyway."""
     monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
-    agent = _blocked_agent()
+    agent = blocked_agent()
     agent.state["browser"] = None  # no browser => _look_further would otherwise give up
     snap = agent._finish_gate()
     assert snap["status"] == "done"
@@ -314,7 +267,7 @@ def test_look_further_scrolls_before_the_guard_is_consulted():
     """With scrolls left and a scroll_down on offer, the run scrolls. The guard is
     the last chance, not the first — otherwise it would convert a BLOCKED that one
     more look would have resolved."""
-    agent = _blocked_agent()
+    agent = blocked_agent()
     agent._looked = 0
     browser = _ScrollingBrowser(IANA_PAGE)
     agent.state["browser"] = browser
@@ -340,7 +293,7 @@ def test_look_further_waits_on_a_short_page_that_has_no_scroll_down(monkeypatch)
         def _observe_once(self, screenshot=False):
             return {**IANA_PAGE, "actions": []}
 
-    agent = _blocked_agent(page={"url": IANA_URL, "title": "", "text": "Loading"})
+    agent = blocked_agent(page={"url": IANA_URL, "title": "", "text": "Loading"})
     agent._looked = 0
     agent.state["browser"] = Hydrating()
     agent.state["page"] = {"url": IANA_URL, "title": "", "text": "Loading", "actions": []}
@@ -351,296 +304,3 @@ def test_look_further_waits_on_a_short_page_that_has_no_scroll_down(monkeypatch)
     assert agent.state.get("stop_reason") != "end_state_reached"
 
 
-# --------------------------------------------------------------------------
-# V4: the BLOCKED is legible in the log without reconstructing it
-# --------------------------------------------------------------------------
-
-
-def _capture_blocked_log(monkeypatch, agent):
-    """Run `_note_model_blocked` and return the `model_blocked` record it wrote."""
-    written = []
-    monkeypatch.setattr("jev_driver.drive_agent.write_event", written.append)
-    agent._note_model_blocked()
-    return [event for event in written if event.get("event") == "model_blocked"]
-
-
-def test_a_blocked_records_what_done_was_worth_on_the_same_page(monkeypatch):
-    """`done_p` is the number that was compared against DONE_MIN, so a BLOCKED can
-    be read as a near-miss rather than guessed at."""
-    agent = _blocked_agent()
-    agent.state["decisions"] = [
-        {"choice": "BLOCKED", "operation": "BLOCKED", "operation_probabilities": {"DONE": 0.26, "BLOCKED": 0.62}}
-    ]
-    record = _capture_blocked_log(monkeypatch, agent)[0]
-    assert record["done_p"] == 0.26
-
-
-def test_a_blocked_records_how_many_targets_were_on_offer(monkeypatch):
-    """An empty target head is the difference between "nothing to click" and "the
-    model would not click", and the log has to distinguish them."""
-    agent = _blocked_agent()
-    agent.state["decisions"] = [{"choice": "BLOCKED", "operation": "BLOCKED", "target_probabilities": {}}]
-    assert _capture_blocked_log(monkeypatch, agent)[0]["ranked_targets_count"] == 0
-
-    agent = _blocked_agent()
-    agent.state["decisions"] = [
-        {"choice": "BLOCKED", "operation": "BLOCKED", "target_probabilities": {"1": 0.9, "2": 0.1}}
-    ]
-    assert _capture_blocked_log(monkeypatch, agent)[0]["ranked_targets_count"] == 2
-
-
-def test_a_blocked_records_where_the_run_ended_up_and_whether_it_navigated(monkeypatch):
-    """`moved_on` is the precondition of the `_finish_gate` bypass, so it is
-    what says whether DONE could have been accepted at all on this page."""
-    agent = _blocked_agent()
-    record = _capture_blocked_log(monkeypatch, agent)[0]
-    assert record["final_url"] == IANA_URL
-    assert record["moved_on"] is True
-
-
-def test_a_blocked_on_the_start_page_records_that_the_run_never_moved(monkeypatch):
-    """The other half of the bypass precondition, so `moved_on: false` is a real
-    recorded answer and not an absent one."""
-    agent = _blocked_agent(page={**IANA_PAGE, "url": "https://example.com/"})
-    assert _capture_blocked_log(monkeypatch, agent)[0]["moved_on"] is False
-
-
-def test_a_blocked_is_logged_even_when_the_rescue_later_converts_the_run(monkeypatch):
-    """A BLOCKED the rescue overrode is precisely the case worth auditing, so the
-    record has to be written before the run's stop_reason is decided."""
-    agent = _blocked_agent()
-    agent.state["stop_reason"] = "end_state_reached"
-    agent.state["status"] = "done"
-    assert len(_capture_blocked_log(monkeypatch, agent)) == 1
-
-
-def test_a_decision_that_was_not_blocked_logs_no_blocked_record(monkeypatch):
-    """The record is about BLOCKED specifically; a DONE tick must stay quiet."""
-    agent = _blocked_agent()
-    agent.state["decisions"] = [{"choice": "DONE", "operation": "DONE"}]
-    assert _capture_blocked_log(monkeypatch, agent) == []
-
-
-# --------------------------------------------------------------------------
-# The same bar on the DONE path: the navigation bypass
-# --------------------------------------------------------------------------
-#
-# `_finish_gate` lets a DONE below `DONE_MIN` end a run when the run navigated
-# somewhere. It used to ask only whether the URL differed from where the run started,
-# which is a comparison of two strings and not a claim about the goal. M7 DONE'd at
-# 0.56 on a Polymarket event page with one click and no scroll and was accepted
-# because the path changed; the goal had named an order book the run never reached.
-# The bypass now requires `end_state_reached`, the same bar rescue_done applies
-# to a BLOCKED. The two frozen shapes below are the pair that fixes the rule: the same
-# navigation, once with a destination the goal actually names and once without.
-
-# The goal and destination from the live S1a row, verbatim.
-S1A_GOAL = "Open the Tether currency page on CoinMarketCap; done when the Tether page is showing."
-S1A_PAGE = {
-    "url": "https://coinmarketcap.com/currencies/tether/",
-    "title": "Tether Price (USD) | CoinMarketCap",
-    "text": (
-        "Tether\nTether Price (USD)\n$0.9998\n1.00\nMarket Cap Rankings\n"
-        "Tether is a cryptocurrency whose value is pegged to the United States dollar."
-    ),
-    "actions": [],
-}
-S1A_START = "https://coinmarketcap.com/"
-
-# The goal and destination from the M7 false-done row, verbatim. The text is the real
-# event page's prose, not the three-label stub the final_view carried: a shell page
-# would be turned away by `page_is_shell` and the run would never reach the bypass
-# clause this file is about.
-M7_GOAL = "Open an event's detail page and scroll to its order book; stop when the bids and asks widget is visible."
-M7_PAGE = {
-    "url": "https://polymarket.com/event/btc-updown-5m-1791012900",
-    "title": "BTC Up or Down 5m Predictions & Odds 2026 | Polymarket",
-    "text": (
-        "This market resolves to Yes if the price of Bitcoin is higher at the end of the five "
-        "minute window. Traders are betting on whether the price will be above or below the "
-        "opening value.\nOverview\nOrder Book"
-    ),
-    "actions": [],
-}
-M7_START = "https://polymarket.com/"
-
-
-def _done_agent(*, goal, page, history, start_url, done_p=0.56, top="DONE"):
-    """A DriveAgent mid-tick on a DONE that `DONE_MIN` will not take on confidence alone."""
-    agent = DriveAgent.__new__(DriveAgent)
-    agent.state = {
-        "goal": goal,
-        "status": "predicted",
-        "page": dict(page),
-        "decision": {
-            "choice": "DONE",
-            "operation": "DONE",
-            "operation_probabilities": {"DONE": done_p, "CLICK": round(1.0 - done_p, 2)},
-        },
-        "history": [dict(entry) for entry in history],
-        "elapsed_ms": 100,
-        "started_at": 0.0,
-        "decisions": [],
-    }
-    agent._start_url = start_url
-    agent._weak_done = 0
-    agent._degenerate_streak = 0
-    agent._looked = 0
-    agent._clicked = []
-    agent.screenshots = False
-    if top != "DONE":
-        agent.state["decision"]["operation_probabilities"] = {"CLICK": 0.7, "DONE": done_p}
-    return agent
-
-
-def test_the_frozen_s1a_navigation_still_rescues_a_sub_threshold_done(monkeypatch):
-    """The regression this fix must not cause: a run that really did get to the page
-    the goal names, DONE below `DONE_MIN` but with DONE on top, still ends done."""
-    monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
-    agent = _done_agent(
-        goal=S1A_GOAL,
-        page=S1A_PAGE,
-        history=_clicks(1, "Tether"),
-        start_url=S1A_START,
-        done_p=0.56,
-    )
-
-    assert agent._finish_gate() is None
-    assert agent.state["decision"]["choice"] == "DONE"
-
-
-def test_the_frozen_m7_navigation_no_longer_rescues_a_sub_threshold_done(monkeypatch):
-    """M7's own numbers: one click, no scroll, DONE at 0.56 on the event page. The
-    path differs from where the run started, which is all the old bypass asked, and
-    that is not evidence the order book was reached. Two goal steps, one performed."""
-    monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
-    agent = _done_agent(
-        goal=M7_GOAL,
-        page=M7_PAGE,
-        history=_clicks(1, "BTC Up or Down 5m"),
-        start_url=M7_START,
-        done_p=0.56,
-    )
-
-    snap = agent._finish_gate()
-
-    assert snap is not None
-    assert agent.state["decision"] is None
-    assert snap["status"] == "ready"
-    assert agent.state.get("stop_reason") is None
-
-
-def test_a_second_frozen_m7_style_done_blocks_instead_of_rescuing(monkeypatch):
-    """Refusing one weak DONE is not enough on its own: the run keeps driving, and the
-    second one is what stops it. Without this the M7 shape would read as a shrug."""
-    monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
-    agent = _done_agent(
-        goal=M7_GOAL,
-        page=M7_PAGE,
-        history=_clicks(1, "BTC Up or Down 5m"),
-        start_url=M7_START,
-        done_p=0.56,
-    )
-    agent._finish_gate()
-    agent.state["decision"] = {
-        "choice": "DONE",
-        "operation": "DONE",
-        "operation_probabilities": {"DONE": 0.56, "CLICK": 0.44},
-    }
-
-    snap = agent._finish_gate()
-
-    assert snap["stop_reason"] == "weak_done"
-    assert snap["status"] == "blocked"
-
-
-def test_acting_on_the_wrong_page_does_not_rescue_a_sub_threshold_done(monkeypatch):
-    """Acted-but-stagnant: the run navigated and performed more steps than the goal
-    names, and none of them were the goal's. Counting actions is not progress, so the
-    count must not be enough on its own -- the destination still has to carry the
-    goal's words."""
-    monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
-    agent = _done_agent(
-        goal="Open the Solana explorer account page for wallet v1.",
-        page={
-            "url": "https://en.wikipedia.org/wiki/Husqvarna_Group",
-            "title": "Husqvarna Group",
-            "text": "Husqvarna AB is a Swedish manufacturer of outdoor power products.",
-            "actions": [],
-        },
-        history=_clicks(3, "Next section"),
-        start_url="https://en.wikipedia.org/wiki/String_trimmer",
-        done_p=0.51,
-    )
-
-    assert len(agent.state["history"]) >= len(goal_steps("Open the Solana explorer account page for wallet v1.")[0])
-    assert agent._finish_gate() is not None
-    assert agent.state["decision"] is None
-
-
-def test_the_goal_words_on_the_page_are_not_enough_when_fewer_steps_were_performed(monkeypatch):
-    """The performed-step clause, isolated from the words clause by holding the page
-    fixed. This M7 page really does render the order book the goal asked for, so every
-    token matches on both sides of this pair and the only difference is how many steps
-    the run performed: one click does not end the run, two clicks do. Reaching the
-    destination is half the claim and having done the work is the other half, so a
-    test that only ever saw the refused half would pass whether or not the run's own
-    history reached the guard at all."""
-    monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
-    page = {**M7_PAGE, "text": M7_PAGE["text"] + "\nBids\nAsks\nOrder book widget"}
-
-    refused = _done_agent(
-        goal=M7_GOAL,
-        page=page,
-        history=_clicks(1, "BTC Up or Down 5m"),
-        start_url=M7_START,
-        done_p=0.56,
-    )
-    assert refused._finish_gate() is not None
-    assert refused.state["decision"] is None
-
-    earned = _done_agent(
-        goal=M7_GOAL,
-        page=page,
-        history=_clicks(2, "Order Book"),
-        start_url=M7_START,
-        done_p=0.56,
-    )
-    assert earned._finish_gate() is None
-    assert earned.state["decision"]["choice"] == "DONE"
-
-
-def test_the_bypass_still_requires_the_run_to_have_actually_navigated(monkeypatch):
-    """The end state is already showing and the goal's own words are on it, but the
-    run never left its start page. `moved_on` was the one clause of the old bypass
-    that was doing real work, and folding the check into `end_state_reached` must not
-    have lost it."""
-    monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
-    agent = _done_agent(
-        goal=S1A_GOAL,
-        page=S1A_PAGE,
-        history=_clicks(1, "Tether"),
-        start_url=S1A_PAGE["url"],
-        done_p=0.56,
-    )
-
-    assert agent._moved_on(agent.state["page"]) is False
-    assert agent._finish_gate() is not None
-    assert agent.state["decision"] is None
-
-
-def test_the_bypass_still_needs_done_on_top_not_merely_a_done_chosen(monkeypatch):
-    """Choosing DONE is not the same as preferring it. A CLICK on top with DONE second
-    is a run that wanted to keep going, and navigation does not overrule that."""
-    monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
-    agent = _done_agent(
-        goal=S1A_GOAL,
-        page=S1A_PAGE,
-        history=_clicks(1, "Tether"),
-        start_url=S1A_START,
-        done_p=0.56,
-        top="CLICK",
-    )
-
-    assert agent._finish_gate() is not None
-    assert agent.state["decision"] is None

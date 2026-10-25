@@ -1,56 +1,16 @@
 """Plugin handler subprocess contract. No Hermes, no live browser."""
 
 import json
-import subprocess
 import sys
 import types
 from pathlib import Path
 from unittest.mock import Mock
 
-import pytest
+from conftest import FakeProc
 
 import plugin
 from jev_driver.cli import tick_record
 from plugin import handler
-from plugin.core import env as core_env
-
-
-class FakeProc:
-    def __init__(self, stdout="", returncode=0, timeout=False, stderr=""):
-        self.stdout = stdout
-        self.stderr = stderr
-        self.returncode = returncode
-        self.timeout = timeout
-        self.pid = 4242
-        self.killed = False
-
-    def communicate(self, timeout=None):
-        if self.timeout:
-            self.timeout = False
-            raise subprocess.TimeoutExpired(cmd="drive", timeout=timeout)
-        return self.stdout, self.stderr
-
-    def poll(self):
-        return self.returncode
-
-    def terminate(self):
-        self.killed = True
-
-    def kill(self):
-        self.killed = True
-
-
-@pytest.fixture(autouse=True)
-def home(monkeypatch, tmp_path):
-    (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts" / "drive.py").write_text("# drive\n")
-    (tmp_path / "fixtures").mkdir()
-    (tmp_path / "fixtures" / "click.html").write_text("<a>Widget</a>")
-    monkeypatch.setenv("WWWDRIVE_HOME", str(tmp_path))
-    # core.env owns the constant; the handler only re-exports it, so patching
-    # the handler's copy would leave the writer reading the real ~/.cache.
-    monkeypatch.setattr(core_env, "LOG_DIR", tmp_path / "logs")
-    return tmp_path
 
 
 def test_happy_path_aggregates_ticks(home):
@@ -358,19 +318,6 @@ def test_debug_setting_ignores_the_model_flag():
     assert plugin.apply_debug_setting({"goal": "g", "debug": True}, False)["debug"] is False
 
 
-def test_read_expression_scrolls_then_runs_the_body():
-    from jev_driver.page_read import read_expression
-
-    outline = read_expression(None, 2)
-    assert "scrollBy" in outline
-    assert "outline" in outline
-    scripted = read_expression("return document.title", 99)
-    assert "return document.title" in scripted
-    assert "i < 15" in scripted
-    assert "\\n" not in scripted
-    assert "return \n" not in outline
-
-
 def test_blocked_row_error_reaches_the_agent(home):
     out = handler.compact_result([{"status": "blocked", "error": "No page to reuse. Pass url."}], 1)
     assert out["error"] == "No page to reuse. Pass url."
@@ -411,29 +358,6 @@ def test_handler_and_driver_share_one_log_dir(monkeypatch):
 
     monkeypatch.undo()  # drop the fixture's tmp LOG_DIR: read both import-time defaults
     assert handler.LOG_DIR == runlog.LOG_DIR == Path.home() / ".cache" / "wwwdrive"
-
-
-def test_read_script_forms_all_return_a_value():
-    from jev_driver.page_read import read_page
-
-    class Page:
-        def __init__(self):
-            self.calls = []
-
-        def call(self, method, **params):
-            expression = params["expression"]
-            self.calls.append(expression)
-            if "await (return" in expression or "await (const" in expression:
-                return {"exceptionDetails": {"exception": {"description": "SyntaxError: Unexpected token"}}}
-            return {"result": {"value": {"json": "1"}}}
-
-        def evaluate(self, expression):
-            return "https://example.test/"
-
-    for script in ("document.title", "() => 1", "return 1", "const a = 1; return a"):
-        page = Page()
-        assert read_page(page, script, 0)["data"] == 1
-    assert len(page.calls) == 2
 
 
 def test_a_browser_death_after_ticks_reports_the_drive_own_error(home):

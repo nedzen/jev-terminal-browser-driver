@@ -1,13 +1,59 @@
 import importlib.util
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from jev_driver import lease, runlog
+from jev_driver import drive_agent, lease, runlog
+from jev_driver import preflight as pf
 from jev_driver.browser import StalePage, fingerprint
+from plugin import handler
 from plugin.core import env as core_env
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture()
+def home(monkeypatch, tmp_path):
+    """A fake checkout the handler can run from: scripts, fixture, its own log dir."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "drive.py").write_text("# drive\n")
+    (tmp_path / "scripts" / "read.py").write_text("# read\n")
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "click.html").write_text("<a>Widget</a>")
+    monkeypatch.setenv("WWWDRIVE_HOME", str(tmp_path))
+    # core.env owns the constant; the handler only re-exports it, so patching
+    # the handler's copy would leave the writer reading the real ~/.cache.
+    monkeypatch.setattr(core_env, "LOG_DIR", tmp_path / "logs")
+    return tmp_path
+
+
+class FakeProc:
+    """A finished subprocess double. `timeout=True` raises once, then answers."""
+
+    def __init__(self, stdout="", returncode=0, timeout=False, stderr=""):
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = returncode
+        self.timeout = timeout
+        self.pid = 4242
+        self.killed = False
+
+    def communicate(self, timeout=None):
+        if self.timeout:
+            self.timeout = False
+            raise subprocess.TimeoutExpired(cmd="drive", timeout=timeout)
+        return self.stdout, self.stderr
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.killed = True
+
+    def kill(self):
+        self.killed = True
+
 
 # Default control the agent-loop doubles expose unless a test overrides `actions`.
 DEFAULT_FAKE_ACTION = {
@@ -193,3 +239,78 @@ class FakeBrowser:
 
     def close(self):
         self.closed = True
+
+
+@pytest.fixture()
+def clock(monkeypatch):
+    """A month of wall time in an instant: drive_agent reads this clock, not the system one."""
+    fake = Clock()
+    monkeypatch.setattr(drive_agent, "time", _Time(fake))
+    return fake
+
+
+@pytest.fixture()
+def browsers(monkeypatch):
+    """Patch the Browser DriveAgent builds, and hand back the fakes it created."""
+    made = []
+
+    def factory(url):
+        fake = FakeBrowser(url)
+        made.append(fake)
+        return fake
+
+    monkeypatch.setattr(drive_agent, "Browser", factory)
+    return made
+
+
+def blocked_agent(page=None, history=None):
+    """A DriveAgent mid-tick on a BLOCKED decision, with the rescue inputs set."""
+    from frozen_pages import GATE_CLICK, GATE_GOAL, IANA_PAGE, clicks
+
+    page = IANA_PAGE if page is None else page
+    history = clicks(1, GATE_CLICK) if history is None else list(history)
+    agent = drive_agent.DriveAgent.__new__(drive_agent.DriveAgent)
+    agent.state = {
+        "goal": GATE_GOAL,
+        "status": "predicted",
+        "page": {**page, "actions": []},
+        "decision": {"choice": "BLOCKED", "operation": "BLOCKED"},
+        "history": history,
+        "elapsed_ms": 100,
+        "started_at": 0.0,
+        "decisions": [{"choice": "BLOCKED", "operation": "BLOCKED"}],
+    }
+    agent._start_url = "https://example.com/"
+    agent._weak_done = 0
+    agent._degenerate_streak = 0
+    agent._looked = drive_agent.DriveAgent.LOOK_SCROLLS
+    agent._clicked = []
+    agent.screenshots = False
+    return agent
+
+
+PREFLIGHT_KEY_VARS = ("DECISION_GATE_API_KEY", "TYPESAFE_API_KEY", "OPENROUTER_API_KEY")
+
+
+@pytest.fixture()
+def mcp_mod(load_mcp):
+    """A freshly loaded copy of the packaged MCP server."""
+    return load_mcp("wwwdrive_mcp_preflight")
+
+
+@pytest.fixture()
+def clean_env(monkeypatch, tmp_path):
+    """No ambient key, no ambient checkout, no ambient binary on PATH.
+
+    Preflight reads real PATH and the real home directory, so a developer machine
+    that happens to have terminal-browser and uv installed would otherwise decide
+    these tests. Empty the PATH and point HOME at tmp_path instead; tests that
+    want a binary put one there. Apply with `pytestmark = pytest.mark.usefixtures`.
+    """
+    for var in PREFLIGHT_KEY_VARS + ("HERMES_HOME", "WWWDRIVE_HOME", "JEV_DRIVER_HOME", "TERMINAL_BROWSER"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))  # a directory that does not exist
+    monkeypatch.setattr(pf.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(handler, "LOG_DIR", tmp_path / "logs")
+    return tmp_path

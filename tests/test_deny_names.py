@@ -7,6 +7,7 @@ import json
 from unittest.mock import Mock
 
 import pytest
+from conftest import FakeProc
 
 import plugin
 from jev_driver import cli, model
@@ -28,27 +29,6 @@ def page():
             {"id": "wait", "kind": "wait", "label": "Wait for the page to update"},
         ],
     }
-
-
-class FakeProc:
-    def __init__(self, stdout="", returncode=0):
-        self.stdout = stdout
-        self.returncode = returncode
-
-    def communicate(self, timeout=None):
-        return self.stdout, ""
-
-    def poll(self):
-        return self.returncode
-
-
-@pytest.fixture(autouse=True)
-def home(monkeypatch, tmp_path):
-    (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts" / "drive.py").write_text("# drive\n")
-    monkeypatch.setenv("WWWDRIVE_HOME", str(tmp_path))
-    monkeypatch.setattr(handler, "LOG_DIR", tmp_path / "logs")
-    return tmp_path
 
 
 @pytest.fixture(autouse=True)

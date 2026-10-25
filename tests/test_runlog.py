@@ -1,72 +1,12 @@
-"""Tab reuse decision and the on-disk run log. No live browser."""
+"""The on-disk run log: redaction, size caps, and the trace record.
+
+The tab-reuse decision lives with the lease tests in test_lease.py.
+"""
 
 import json
 
-from jev_driver.cli import choose_lease, no_page_error, trace_fields
+from jev_driver.cli import trace_fields
 from jev_driver.runlog import write_event
-
-
-def test_url_navigates_the_existing_driver_tab():
-    plan = choose_lease(
-        url="https://example.test/next",
-        target_id=None,
-        continuable=("T1", "https://example.test/now"),
-        default_url="file:///fixture",
-    )
-    assert plan["tab"] == "target"
-    assert plan["target_id"] == "T1"
-    assert plan["navigate"] is True
-    assert plan["agent_url"] == "https://example.test/next"
-    assert plan["continuity"] == "re-attach"
-
-
-def test_missing_tab_is_the_only_new_tab():
-    plan = choose_lease(
-        url="https://example.test/next",
-        target_id=None,
-        continuable=(None, None),
-        default_url="file:///fixture",
-        dropped="dropped:stale-id",
-    )
-    assert plan["tab"] == "new"
-    assert plan["navigate"] is True
-    assert plan["agent_url"] == "https://example.test/next"
-
-
-def test_same_url_does_not_reload_the_existing_tab():
-    plan = choose_lease(
-        url="https://x.com/i/history/likes",
-        target_id=None,
-        continuable=("T1", "https://x.com/i/history/likes/"),
-        default_url="file:///fixture",
-    )
-    assert plan["navigate"] is False
-    assert plan["continuity"] == "re-attach"
-    assert plan["agent_url"] == "https://x.com/i/history/likes"
-
-
-def test_omit_url_stays_on_the_same_tab_without_navigating():
-    plan = choose_lease(
-        url=None,
-        target_id=None,
-        continuable=("T1", "https://example.test/now"),
-        default_url="file:///fixture",
-    )
-    assert plan["tab"] == "target"
-    assert plan["navigate"] is False
-    assert plan["agent_url"] == "https://example.test/now"
-
-
-def test_explicit_target_is_not_replaced_by_the_remembered_tab():
-    plan = choose_lease(
-        url="https://example.test/next",
-        target_id="EXPLICIT",
-        continuable=("T1", "https://example.test/now"),
-        default_url="file:///fixture",
-        navigate_explicit=False,
-    )
-    assert plan["target_id"] == "EXPLICIT"
-    assert plan["navigate"] is False
 
 
 def test_blocked_trace_keeps_goal_and_ranked_hits():
@@ -139,19 +79,6 @@ def test_log_writes_goal_ranks_and_block(tmp_path):
     assert "Widget 0.4" in body
     assert "nothing useful here" in body
     assert "continuity=re-attach" in body
-
-
-def test_no_url_and_no_tab_blocks_instead_of_opening_the_fixture():
-    plan = choose_lease(
-        url=None,
-        target_id=None,
-        continuable=(None, None),
-        default_url="file:///fixture",
-        dropped="dropped:stale-id",
-    )
-    error = no_page_error(plan, None)
-    assert error and "dropped:stale-id" in error
-    assert no_page_error(plan, "https://example.test/") is None
 
 
 # --- run log hardening: redaction, size caps, never raises ----------------

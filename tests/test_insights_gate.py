@@ -14,6 +14,7 @@ No browser, no model, no spawn: FakeProc stands in for the subprocess.
 import json
 
 import pytest
+from conftest import FakeProc
 
 from plugin import handler
 
@@ -34,28 +35,6 @@ TICK_ROWS = [
         "insight": {"operation": "DONE", "why": "Model chose DONE."},
     },
 ]
-
-
-class FakeProc:
-    def __init__(self, stdout="", returncode=0):
-        self.stdout = stdout
-        self.returncode = returncode
-        self.pid = 4242
-
-    def communicate(self, timeout=None):
-        return self.stdout, ""
-
-    def poll(self):
-        return self.returncode
-
-
-@pytest.fixture()
-def home(monkeypatch, tmp_path):
-    (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts" / "drive.py").write_text("# drive\n")
-    monkeypatch.setenv("WWWDRIVE_HOME", str(tmp_path))
-    monkeypatch.setattr(handler, "LOG_DIR", tmp_path / "logs")
-    return tmp_path
 
 
 def test_result_carries_no_insight_trace_when_debug_is_off():
