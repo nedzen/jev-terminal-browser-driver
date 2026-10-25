@@ -3,6 +3,7 @@
 import base64
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .browser import Browser, StalePage, without_counts
@@ -1005,6 +1006,10 @@ class DriveAgent:
             "url": (page.get("url") or "")[:180],
             "step": len(history),
             "usage": usage,
+            # The panel outlives the run: every later read re-installs it from
+            # sessionStorage, so it must be able to say how old the paint is
+            # instead of looking like the current state of the page.
+            "painted_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         }
 
     def _paint_hud(self):

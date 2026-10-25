@@ -22,6 +22,11 @@ All notable user-facing changes, newest first. Version numbers follow
   of the checkout-only `driver_home` and `python_env` checks.
 - The server version comes from distribution metadata instead of a hard-coded
   string.
+- **The debug overlay says how old it is.** Only the drive loop paints it, and
+  every later read re-installs it from `sessionStorage`, so the panel used to sit
+  on an old decision looking current. It now stamps `painted_at` on each paint,
+  ages that stamp in the header (refreshing while it sits there), and marks a
+  panel that came back from storage as `restored · 12m ago`.
 
 ### Fixed
 

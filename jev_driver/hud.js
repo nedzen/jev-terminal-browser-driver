@@ -16,6 +16,23 @@ window.__jevHudPaint = function (payload) {
   };
   const status = payload.status || "ready";
   const tone = status === "done" ? "#4ade80" : status === "blocked" ? "#fbbf24" : "#60a5fa";
+  // Only the drive loop paints; every read restores this panel from sessionStorage.
+  // The age is therefore the honest "as of" stamp: a live run resets it each tick,
+  // a restored panel keeps counting so it cannot pass for the current page.
+  const ageText = (p) => {
+    const stamp = Date.parse(p.painted_at || "");
+    if (isNaN(stamp)) return p.restored ? "restored" : "";
+    const secs = Math.max(0, Math.round((Date.now() - stamp) / 1000));
+    const rel =
+      secs < 45
+        ? "just now"
+        : secs < 3600
+          ? Math.round(secs / 60) + "m ago"
+          : secs < 86400
+            ? Math.round(secs / 3600) + "h ago"
+            : Math.round(secs / 86400) + "d ago";
+    return (p.restored ? "restored · " : "") + rel;
+  };
 
   let root = document.getElementById("jev-debug-hud");
   if (!root) {
@@ -99,6 +116,7 @@ window.__jevHudPaint = function (payload) {
   const header =
     `<div class="jh" data-jev-hud-toggle="1"><span class="jdot" style="background:${tone};box-shadow:0 0 8px ${tone}"></span>` +
     `<b style="font-weight:700">Jev</b><span class="jmut">step ${esc(stepCount)}</span>` +
+    `<span class="jmut" data-jev-hud-age="1">${esc(ageText(payload))}</span>` +
     `<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(headline)}</span>` +
     `<span class="jmut">${pct(payload.confidence)}</span><span class="jmut">${open ? "▾" : "▴"}</span></div>`;
 
@@ -173,13 +191,32 @@ window.__jevHudPaint = function (payload) {
     window.__jevHudOpen = !open;
     window.__jevHudPaint({ ...payload, open: window.__jevHudOpen });
   };
+  // Keep the age honest while the panel sits there: the label ages itself instead
+  // of freezing at whatever it read when the paint landed.
+  if (window.__jevHudAgeTimer) {
+    clearInterval(window.__jevHudAgeTimer);
+    window.__jevHudAgeTimer = null;
+  }
+  if (slot.querySelector("[data-jev-hud-age]")) {
+    window.__jevHudAgeTimer = setInterval(() => {
+      const node = root.querySelector("[data-jev-hud-age]");
+      if (!node || !node.isConnected) {
+        clearInterval(window.__jevHudAgeTimer);
+        window.__jevHudAgeTimer = null;
+        return;
+      }
+      node.textContent = ageText(payload);
+    }, 20000);
+  }
   return open;
 };
 
-window.__jevHudRestore = function () {
+window.__jevHudRestore = function (restored) {
   let saved = null;
   try {
     saved = JSON.parse(sessionStorage.getItem("__jevHud") || "null");
   } catch (e) {}
-  return saved ? window.__jevHudPaint(saved) : null;
+  // Restoring is always a replay of an older paint, including the automatic one on
+  // a new document, so it defaults to marked.
+  return saved ? window.__jevHudPaint({ ...saved, restored: restored !== false }) : null;
 };

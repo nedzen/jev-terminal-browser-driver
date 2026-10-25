@@ -252,11 +252,15 @@ class Browser:
         self._hud_eval("window.__jevHudPaint(" + json.dumps({**payload, "open": hud_open()}) + ");")
 
     def restore_hud(self):
-        """Show the last saved panel without a new decision."""
+        """Show the last saved panel without a new decision.
+
+        The `true` is the restored flag: the panel labels itself as a snapshot of
+        an older decision rather than passing for the page's current state.
+        """
         if not getattr(self, "debug", False) or not self.session:
             return
         self._install_hud()
-        self._hud_eval("window.__jevHudRestore();")
+        self._hud_eval("window.__jevHudRestore(true);")
 
     def _read_page(self, screenshot=True):
         if getattr(self, "after_input", None):
