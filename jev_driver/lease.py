@@ -163,6 +163,37 @@ def remember_page(target_id, url):
     )
 
 
+def adoptable_page():
+    """An already-open page when nothing was remembered, so a relaunch stops duplicating.
+
+    A relaunched terminal-browser restores its own tab. `find_continuable_page` has
+    nothing remembered after that, so the driver used to open a second tab beside the
+    restored one — the duplicates a reader then has to close by hand. Adopt what is
+    already there, but only when exactly one allowed page exists: a browser with
+    several tabs is the user's own arrangement, and guessing which one is not ours.
+    """
+    try:
+        pages = _json_pages()
+    except Exception:
+        # A probe path never raises: no reachable browser means nothing to adopt.
+        return None, None
+    candidates = []
+    for page in pages:
+        if page.get("type") != "page" or not page.get("id"):
+            continue
+        url = page.get("url") or ""
+        if _is_ephemeral_url(url):
+            continue
+        if not _target_ok({"type": "page", "url": url}, allow_denylist=False):
+            continue
+        candidates.append(page)
+    if len(candidates) != 1:
+        return None, None
+    page = candidates[0]
+    _log_continuity("adopt-existing")
+    return page["id"], page.get("url") or ""
+
+
 def find_continuable_page():
     """Re-attach to a previously driven page when the caller omitted --url."""
     global LAST_CONTINUITY

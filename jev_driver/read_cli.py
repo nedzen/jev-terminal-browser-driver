@@ -8,9 +8,9 @@ import argparse
 import json
 
 from . import browser as browser_mod
-from .browser import Browser, _log_continuity, find_continuable_page, set_lease
+from .browser import Browser, _log_continuity, set_lease
 from .cdp import connect
-from .cli import DEFAULT_LAUNCH, choose_lease, no_page_error
+from .cli import DEFAULT_LAUNCH, choose_lease, continuable_or_adopted, no_page_error
 from .discover import WatchUnavailable, discover
 from .page_read import read_hud_detail, read_hud_payload, read_page
 from .runlog import write_event
@@ -42,7 +42,7 @@ def main(argv=None) -> int:
     dropped = None
     if not args.target_id:
         _log_continuity("lookup")
-        continuable = find_continuable_page()
+        continuable = continuable_or_adopted()
         dropped = None if continuable[0] else browser_mod.LAST_CONTINUITY
     plan = choose_lease(
         url=args.url,

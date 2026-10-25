@@ -31,6 +31,7 @@ from .lease import (
     _open_owned_tab,
     _target_ok,
     _unique_url,
+    adoptable_page,
     find_continuable_page,
     hud_open,
     remember_page,
@@ -75,6 +76,7 @@ __all__ = [
     "write_event",
     "page_is_shell",
     "set_lease",
+    "adoptable_page",
     "find_continuable_page",
     "remember_page",
     "hud_open",
@@ -116,13 +118,22 @@ MARKER = f"(() => {{ const state={READ_STATE}; return state?.marker ?? null; }})
 # bounded, and it needs some text before calling the page settled.
 SETTLE_JS = """(async () => {
   // jev-settle
-  const MIN_DWELL = 1200, QUIET = 700, CAP = 8000, STEP = 100;
+  const MIN_DWELL = 1200, QUIET = 700, CAP = 10000, STEP = 100;
   const started = performance.now();
   let last = -1;
+  let lastResources = -1;
   let lastChange = started;
   while (performance.now() - started < CAP) {
     const len = document.body ? document.body.innerText.length : 0;
-    if (len !== last) { last = len; lastChange = performance.now(); }
+    // Text alone is not enough on a cold launch: the shell can hold still while the
+    // app is still fetching, so a resource count that moves also resets the quiet.
+    let resources = 0;
+    try { resources = performance.getEntriesByType('resource').length; } catch (e) {}
+    if (len !== last || resources !== lastResources) {
+      last = len;
+      lastResources = resources;
+      lastChange = performance.now();
+    }
     const now = performance.now();
     if (len > 0 && now - started >= MIN_DWELL && now - lastChange >= QUIET) break;
     await new Promise((resolve) => setTimeout(resolve, STEP));

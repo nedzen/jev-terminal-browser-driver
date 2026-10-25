@@ -65,14 +65,16 @@ def test_the_settle_wait_is_bounded_and_needs_text_on_the_page():
     assert "jev-settle" in SETTLE_JS
     assert "innerText" in SETTLE_JS
     assert "len > 0" in SETTLE_JS
-    assert "8000" in SETTLE_JS, "the cap is what keeps a hung page from hanging the call"
+    assert "getEntriesByType" in SETTLE_JS, "a cold shell holds still while it is still loading"
+    assert "10000" in SETTLE_JS, "the cap is what keeps a hung page from hanging the call"
 
 
 class FakePage:
-    """A page whose extractions return canned values, counting settle calls."""
+    """A page whose extractions return canned values, and that renders when settled."""
 
-    def __init__(self, values):
+    def __init__(self, values, text="https://example.test/"):
         self.values = list(values)
+        self.text = text
         self.extractions = []
         self.settles = 0
 
@@ -82,10 +84,13 @@ class FakePage:
         return {"result": {"value": value}}
 
     def evaluate(self, expression):
+        if "innerText" in expression:
+            return self.text
         return "https://example.test/"
 
     def _settle(self):
         self.settles += 1
+        self.text = "The timeline is here with posts and a sentence that reads like content."
 
 
 def test_an_empty_read_settles_and_looks_again():
@@ -117,3 +122,18 @@ def test_an_error_is_an_answer_and_is_not_retried():
 
     assert page.settles == 0
     assert result["success"] is False
+
+
+def test_a_page_that_is_still_a_shell_is_not_accepted_as_the_answer():
+    """Cold launch: the shell holds still, the read returns, and the app renders later."""
+    # The real failure carried truthy fields ({"title": "X", "posts": 0}), so the
+    # empty-result test alone would have accepted it.
+    page = FakePage(
+        [{"json": json.dumps({"posts": 0, "title": "X"})}, {"json": json.dumps({"posts": 9, "title": "Home / X"})}],
+        text="Log in\nSign up\nExplore",
+    )
+
+    result = read_page(page, "return {posts: 1};", 0)
+
+    assert page.settles == 1, "a shell was accepted as the answer"
+    assert result["data"]["posts"] == 9

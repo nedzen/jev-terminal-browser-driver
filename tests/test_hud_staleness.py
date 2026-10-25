@@ -88,7 +88,7 @@ def _read_cli_fakes(monkeypatch, painted, *, result=None, raises=None):
 
     monkeypatch.setattr(read_cli, "discover", lambda **kw: SimpleNamespace(ws_url="ws://fake", source="fake"))
     monkeypatch.setattr(read_cli, "connect", lambda ws_url: None)
-    monkeypatch.setattr(read_cli, "find_continuable_page", lambda: (None, None))
+    monkeypatch.setattr(read_cli, "continuable_or_adopted", lambda: (None, None))
     monkeypatch.setattr(read_cli, "Browser", PanelBrowser)
     monkeypatch.setattr(read_cli, "read_page", fake_read_page)
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+from .readiness import page_is_shell
+
 MAX_SCROLLS = 15
 MAX_RESULT = 80_000
 
@@ -137,18 +139,30 @@ def _is_empty_read(result: dict) -> bool:
     return False
 
 
+def _page_still_a_shell(browser) -> bool:
+    """The drive loop's own shell test, applied to the page a read just sampled."""
+    try:
+        text = browser.evaluate("document.body ? document.body.innerText : ''") or ""
+    except Exception:
+        return False
+    return page_is_shell(text)
+
+
 def read_page(browser, script: str | None, scrolls: int) -> dict:
+    """Read the page, refusing to accept a shell as the answer.
+
+    Two ways a read lands early: a client-side route change (a click) and a cold
+    launch, where the shell can hold still for longer than the settle wait. Both look
+    like a successful read that returned nothing, so settle and look again — bounded,
+    and only while the page still looks unrendered.
+    """
     result = _read_once(browser, script, scrolls)
-    if _is_empty_read(result):
-        # A client-side route change (a click, not a navigation) can leave the app
-        # mid-render, so the first pass samples the shell. Let the page settle and
-        # look once more; one retry only, and only when the page said nothing.
-        settle = getattr(browser, "_settle", None)
-        if callable(settle):
-            settle()
-            retried = _read_once(browser, script, scrolls)
-            if not _is_empty_read(retried):
-                return retried
+    settle = getattr(browser, "_settle", None)
+    for _attempt in range(2):
+        if not callable(settle) or not (_is_empty_read(result) or _page_still_a_shell(browser)):
+            break
+        settle()
+        result = _read_once(browser, script, scrolls)
     return result
 
 

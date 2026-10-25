@@ -26,6 +26,13 @@ All notable user-facing changes, newest first. Version numbers follow
   returned, so on x.com it sampled the app shell: zero articles, zero trends, no
   error. Navigation now waits for the page to stop changing (bounded, 8s cap), and
   a read that comes back empty settles and looks once more.
+- **A restarted browser's tab is adopted, not duplicated.** After a relaunch the
+  driver had nothing remembered, so a read opened a second tab beside the restored
+  one and a url-less drive blocked with "No page to reuse". Both entry paths now
+  adopt the single page that is already open, and only when it is unambiguous.
+- **A shell is never accepted as the answer.** Cold launches hold the shell still
+  for longer than the settle wait, so `read` also refuses a page that still looks
+  like one (`page_is_shell`, the drive loop's own test) and looks again.
 - **A read paints the overlay.** The panel only ever moved during a drive, so it
   sat frozen on the last decision while reads ran behind it — honest, with the age
   stamp, but useless as a monitor. Reads now publish a `READ` state with the page

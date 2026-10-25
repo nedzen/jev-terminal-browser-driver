@@ -15,7 +15,7 @@ from plugin.core.trace import build_trace_record, last_decision, target_labels, 
 from . import __version__
 from . import browser as browser_mod
 from . import model as model_mod
-from .browser import _log_continuity, find_continuable_page, set_lease
+from .browser import _log_continuity, adoptable_page, find_continuable_page, set_lease
 from .cdp import connect
 from .discover import WatchUnavailable, discover
 from .drive_agent import TIME_BUDGET_WHY, DriveAgent, _why
@@ -282,13 +282,26 @@ def _discover_browser(args, launch: str):
     return found
 
 
+def continuable_or_adopted():
+    """Reuse the remembered page, else the one tab a relaunched browser restored.
+
+    Both entry paths (drive and read) go through this. Without the fallback a drive
+    with no url blocked with "No page to reuse" whenever the browser had restarted,
+    while a read opened a second tab beside the restored one.
+    """
+    continuable = find_continuable_page()
+    if not continuable[0]:
+        continuable = adoptable_page()
+    return continuable
+
+
 def _plan_lease(args, *, url, launch: str) -> tuple[dict | None, int | None]:
     """Choose and install the tab lease. Returns (plan, None) or (None, exit)."""
     continuable = (None, None)
     dropped = None
     if not args.target_id:
         _log_continuity("lookup")
-        continuable = find_continuable_page()
+        continuable = continuable_or_adopted()
         dropped = None if continuable[0] else browser_mod.LAST_CONTINUITY
     plan = choose_lease(
         url=url,
