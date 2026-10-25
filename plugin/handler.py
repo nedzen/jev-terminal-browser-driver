@@ -152,6 +152,20 @@ def build_argv(args: dict) -> list[str]:
     return argv
 
 
+def _fault_from_stderr(stderr: str) -> dict | None:
+    """The drive's own final blocked row, which it prints to stderr when it hits a fault.
+
+    A drive that dies after emitting ticks (browser killed, CDP session lost) exits
+    non-zero with tick rows on stdout and the reason on stderr. Reading stdout alone
+    reported `status: blocked, error: null` with the last tick's action as `why`, which
+    reads like the goal failed normally; the caller could not tell the browser was gone.
+    """
+    for row in reversed(parse_json_lines(stderr or "")):
+        if row.get("status") == "blocked" and row.get("error"):
+            return row
+    return None
+
+
 def run_drive(args: dict, *, popen=subprocess.Popen, kill_group=_kill_group) -> dict:
     home = driver_home()
     if not args.get("goal") or not str(args.get("goal")).strip():
@@ -207,6 +221,11 @@ def run_drive(args: dict, *, popen=subprocess.Popen, kill_group=_kill_group) -> 
     elif proc.returncode != 0 and not rows:
         tail = (stderr or "").strip().splitlines()[-15:]
         error = "driver failed with no output" + (": " + " | ".join(tail) if tail else "")
+    elif proc.returncode != 0:
+        # Rows exist, but the run still failed: its own last words are on stderr.
+        fault = _fault_from_stderr(stderr or "")
+        if fault is not None:
+            error = str(fault["error"])
     if error:
         log_handler_event("drive", error, stderr or "")
     return compact_result(rows, proc.returncode or 0, error=error, insights=want_insights)

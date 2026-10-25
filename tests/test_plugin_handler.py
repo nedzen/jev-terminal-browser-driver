@@ -16,8 +16,9 @@ from plugin.core import env as core_env
 
 
 class FakeProc:
-    def __init__(self, stdout="", returncode=0, timeout=False):
+    def __init__(self, stdout="", returncode=0, timeout=False, stderr=""):
         self.stdout = stdout
+        self.stderr = stderr
         self.returncode = returncode
         self.timeout = timeout
         self.pid = 4242
@@ -27,7 +28,7 @@ class FakeProc:
         if self.timeout:
             self.timeout = False
             raise subprocess.TimeoutExpired(cmd="drive", timeout=timeout)
-        return self.stdout, ""
+        return self.stdout, self.stderr
 
     def poll(self):
         return self.returncode
@@ -433,3 +434,21 @@ def test_read_script_forms_all_return_a_value():
         page = Page()
         assert read_page(page, script, 0)["data"] == 1
     assert len(page.calls) == 2
+
+
+def test_a_browser_death_after_ticks_reports_the_drive_own_error(home):
+    """Killed mid-drive, the driver prints its reason to stderr and exits 1 with tick
+    rows already on stdout. Reading stdout alone answered `blocked, error: null` with
+    the last tick's action as `why`: the caller could not tell the browser was gone."""
+    stdout = json.dumps({"status": "ready", "url": "https://example.test/", "last_action": "Search"}) + "\n"
+    stderr = (
+        "wwwdrive: continuity lookup\n"
+        '{"status": "blocked", "error": "CDP connection lost during Runtime.evaluate '
+        '(WebSocketConnectionClosedException)"}\n'
+    )
+    proc = FakeProc(stdout=stdout, stderr=stderr, returncode=1)
+
+    result = handler.run_drive({"goal": "g"}, popen=lambda *a, **k: proc)
+
+    assert result["status"] == "blocked"
+    assert "CDP connection lost" in (result["error"] or "")
