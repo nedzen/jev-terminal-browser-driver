@@ -434,7 +434,24 @@ def _drive(args) -> int:
         plan, err = _plan_lease(args, url=url, launch=launch)
         if err is not None:
             return err
-        agent, identity = _open_agent(args, plan=plan, found=found, visibility=visibility)
+        try:
+            agent, identity = _open_agent(args, plan=plan, found=found, visibility=visibility)
+        except (ValueError, RuntimeError, TimeoutError) as exc:
+            # Opening the tab can fail before any tick: a dead host, a refused page.
+            # Unreported it reaches the caller as a traceback ("driver failed with no
+            # output"); reported here it is the same blocked shape every refusal uses.
+            print(json.dumps({"status": "blocked", "error": str(exc)}), file=sys.stderr)
+            write_event(
+                {
+                    "event": "blocked",
+                    "goal": args.goal,
+                    "status": "blocked",
+                    "error": str(exc),
+                    "why": str(exc),
+                    "url": url,
+                }
+            )
+            return 1
         write_event(_run_event(identity, stage="start"))
         refused = _refuse_unsupported(args, agent)
         if refused is not None:

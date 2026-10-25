@@ -248,6 +248,11 @@ class Browser:
 
         Then let it settle: `readyState: complete` says the document exists, not that
         the app rendered, so a read fired on that signal samples the shell.
+
+        A load failure arrives in the navigation result (``errorText``), not as a CDP
+        error: the tab lands on chrome-error://chromewebdata/ with no title and no
+        text, which used to read as a successful empty page after three full settle
+        waits. Report the failure instead of sampling the error document.
         """
         try:
             before, href = self.evaluate("[performance.timeOrigin, location.href]")
@@ -255,7 +260,10 @@ class Browser:
             before, href = None, ""
         if (href or "").split("#")[0] == url.split("#")[0] and "#" in url:
             before = None
-        self.call("Page.navigate", url=url)
+        navigation = self.call("Page.navigate", url=url)
+        failure = str((navigation or {}).get("errorText") or "")
+        if failure:
+            raise RuntimeError(f"Navigation failed: {failure}")
         deadline = time.monotonic() + timeout
         while before is not None and time.monotonic() < deadline:
             try:

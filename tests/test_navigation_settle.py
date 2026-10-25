@@ -9,7 +9,11 @@ The wait is bounded, and a settle that blows up is not a navigation failure.
 """
 
 import json
+from types import SimpleNamespace
 
+import pytest
+
+from jev_driver import cli
 from jev_driver.browser import SETTLE_JS, Browser, StalePage
 from jev_driver.page_read import read_page
 
@@ -58,6 +62,54 @@ def test_a_settle_failure_does_not_fail_the_navigation():
     browser, _calls = _browser(settle_raises=StalePage("document changed during evaluation"))
 
     browser._navigate("https://example.test/new")  # must not raise
+
+
+def test_a_navigation_that_fails_to_load_is_an_error_not_a_page():
+    """A dead host lands on chrome-error://chromewebdata/, which reads as a
+    successful empty page: `success: true`, `error: null`, 30s of settles. The load
+    failure is in the navigation result, so report it and stop."""
+    browser, calls = _browser()
+    real_call = browser.call
+
+    def failing_call(method, **params):
+        if method == "Page.navigate":
+            calls.append((method, params))
+            return {"errorText": "net::ERR_CONNECTION_REFUSED"}
+        return real_call(method, **params)
+
+    browser.call = failing_call
+
+    with pytest.raises(RuntimeError, match="net::ERR_CONNECTION_REFUSED"):
+        browser._navigate("http://127.0.0.1:9/")
+
+    assert _settle_calls(calls) == [], "a page that never loaded must not be waited on"
+
+
+def test_a_failed_navigation_in_a_drive_reports_blocked_not_a_traceback(monkeypatch, capsys):
+    """The drive entry path opens the tab too; an uncaught navigation error printed a
+    traceback and the MCP handler saw "driver failed with no output"."""
+    args = cli.parse_args(["--goal", "Read the page", "--url", "http://127.0.0.1:9/"])
+    monkeypatch.setattr(
+        cli, "_discover_browser", lambda *_a, **_k: SimpleNamespace(ws_url="ws://x", source="test", auto_launched=False)
+    )
+    monkeypatch.setattr(cli, "connect", lambda _url: None)
+    monkeypatch.setattr(
+        cli,
+        "_plan_lease",
+        lambda *_a, **_k: ({"tab": "new", "target_id": None, "navigate": True, "continuity": None,
+                            "agent_url": "http://127.0.0.1:9/"}, None),
+    )
+    monkeypatch.setattr(
+        cli, "_open_agent", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("Navigation failed: net::ERR_CONNECTION_REFUSED"))
+    )
+    monkeypatch.setattr(cli, "write_event", lambda *_a, **_k: None)
+
+    code = cli._drive(args)
+
+    assert code == 1
+    result = json.loads(capsys.readouterr().err.strip())
+    assert result["status"] == "blocked"
+    assert "net::ERR_CONNECTION_REFUSED" in result["error"]
 
 
 def test_the_settle_wait_is_bounded_and_needs_text_on_the_page():
