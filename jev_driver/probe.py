@@ -123,7 +123,10 @@ def _same_target(page: dict, node: int, current) -> bool:
 def _probe_expression(node: int) -> str:
     """Read-only probe expression for one node (bits + optional telemetry).
 
-    ``inView`` is telemetry only — the executor scrolls before hit-testing.
+    ``inView`` is telemetry only — the executor scrolls before hit-testing. The
+    hit-test asks the page's topmost element under the point, through the driver's
+    own overlay (``c.topAt``): the panel is fixed over the corner of the page, and a
+    link that lands under it is still clickable once the overlay stops counting.
     """
     return (
         "(() => { const c=window.__jevFast, e=c?c.nodes.get("
@@ -134,7 +137,8 @@ def _probe_expression(node: int) -> str:
         "x=r.x+r.width/2, y=r.y+r.height/2, "
         "boxed=!!(r.width&&r.height), "
         "inView=boxed&&x>=0&&y>=0&&x<innerWidth&&y<innerHeight, "
-        "hit=boxed&&(!inView||e.contains(document.elementFromPoint(x,y))), "
+        "top=boxed&&inView?c.topAt(x,y):null, "
+        "hit=boxed&&(!inView||!!(top&&e.contains(top))), "
         "live=attached&&!e.matches(':disabled')&&!e.closest('[aria-disabled=\"true\"],[inert]')"
         "&&e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}), "
         "writable=live&&!e.readOnly&&e.getAttribute('aria-readonly')!=='true'; "

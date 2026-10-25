@@ -346,20 +346,28 @@ function makeElement(s, children) {
   };
   return self;
 }
-// elementFromPoint answers the topmost node at the point, which is normally the node itself or
-// something inside it (an icon or an svg inside the button the driver clicked).
+// elementsFromPoint answers the hit stack at the point, topmost first: normally the node
+// itself or something inside it (an icon or an svg inside the button the driver clicked),
+// a page overlay when the target is covered, and the debug panel when it floats over it.
 const child = spec.hitChild ? makeElement(spec.hitChild, null) : null;
 const el = spec.omitNode ? null : makeElement(spec.element || {}, child ? [child] : null);
+const hud = {tagName: 'JEV-DEBUG-HUD', closest: (sel) => (sel === '[data-jev-hud]' ? hud : null)};
+const stack = [];
+if (spec.hud) stack.push(hud);
+if (spec.covered) stack.push({tagName: 'OVERLAY'});
+if (child || el) stack.push(child || el);
 globalThis.innerWidth = 1200;
 globalThis.innerHeight = 800;
 globalThis.document = {
-  elementFromPoint: () => (spec.covered ? {tagName: 'OVERLAY'} : (child || el)),
+  elementsFromPoint: () => stack,
+  elementFromPoint: () => stack[0] || null,
 };
 globalThis.window = spec.noCache ? {} : {
   __jevFast: {
     nodes: new Map([[spec.node === undefined ? 7 : spec.node, el]]),
     guard: (e) => (e && e.isConnected && e.checkVisibility() ? spec.guard : null),
     pageKey: () => spec.pageKey,
+    topAt: (x, y) => stack.find((n) => n && !(n.closest && n.closest('[data-jev-hud]'))) || null,
   },
 };
 process.stdout.write(JSON.stringify(eval(expression)));
@@ -487,6 +495,7 @@ def test_probe_js_never_snapshots_the_page():
     assert "nodes.get(7)" in expression
     for forbidden in ("querySelectorAll", "TreeWalker", "omitted_actions", "identity("):
         assert forbidden not in expression
-    # Every flag the Python verdict reads is measured here.
-    for required in ("attached", "live", "inView", "hit", "writable", "elementFromPoint", "checkVisibility"):
+    # Every flag the Python verdict reads is measured here. The hit-test goes through
+    # `topAt` so the driver's own overlay cannot veto a target it floats over.
+    for required in ("attached", "live", "inView", "hit", "writable", "topAt(", "checkVisibility"):
         assert required in expression

@@ -69,3 +69,36 @@ def test_select_interrupt_is_runtime_error_not_stale(monkeypatch):
                 "action": {"id": "e1", "kind": "select", "node": 1, "value": "Design"},
             }
         )
+
+
+def test_pointer_input_takes_the_overlay_out_of_the_hit_test(monkeypatch):
+    """Synthesized input is routed by hit-testing too: a panel left on top would
+    swallow the click the driver just decided to send. Turn it off for the dispatch,
+    then back on."""
+    sent = []
+
+    def fake_cdp(method, session_id=None, **params):
+        sent.append((method, params))
+        if method == "Runtime.evaluate":
+            expression = str(params.get("expression") or "")
+            if "jev-debug-hud" in expression:
+                return {"result": {"value": True}}
+            return {"result": {"value": {"x": 10, "y": 20}}}
+        return {}
+
+    monkeypatch.setattr("jev_driver.ops.cdp", fake_cdp)
+
+    result = browser_operation(
+        {"operation": "act", "session": "s", "action": {"id": "e1", "kind": "click", "node": 4, "label": "next"}}
+    )
+
+    assert result == {"executed": "e1", "via": "pointer"}
+    marks = [
+        (i, str(params.get("expression") or ""))
+        for i, (method, params) in enumerate(sent)
+        if method == "Runtime.evaluate"
+    ]
+    off = next(i for i, expr in marks if "classList.add('jx')" in expr)
+    on = next(i for i, expr in marks if "classList.remove('jx')" in expr)
+    clicks = [i for i, (method, _params) in enumerate(sent) if method == "Input.dispatchMouseEvent"]
+    assert off < clicks[0] and on > clicks[-1], "input was dispatched with the overlay still on top"

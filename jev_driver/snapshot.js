@@ -53,6 +53,13 @@
       e.getAttribute('aria-expanded'),e.getAttribute('aria-checked'),e.getAttribute('aria-selected'),
       e.getAttribute('href'),scope?.innerText?.slice(0,6000)||''];
   };
+  // What a pointer at (x,y) would touch, ignoring the driver's own overlay. The panel
+  // is fixed over the corner of the page, so without this a target that lands under it
+  // reads as covered and the click is never sent (the overlay is ours; it cannot veto).
+  cache.topAt=(x,y)=>{
+    const stack=document.elementsFromPoint?document.elementsFromPoint(x,y):[];
+    return stack.find(node=>node&&!(node.closest&&node.closest('[data-jev-hud]')))||null;
+  };
   const actions=[];
   for (const e of document.querySelectorAll(selector)) {
     if (!safe(e) || !visible(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;

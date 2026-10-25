@@ -56,10 +56,15 @@ window.__jevHudPaint = function (payload) {
       "#jev-debug-hud .jr.c .jp{background:#4ade80;color:#052e16}" +
       "#jev-debug-hud .jb{position:absolute;right:-8px;top:-8px;min-width:16px;height:16px;padding:0 4px;border-radius:999px;" +
       "background:rgba(30,41,59,.92);border:1px solid rgba(148,163,184,.6);font-size:10px;line-height:15px;text-align:center}" +
-      "#jev-debug-hud .jpanel{position:fixed;right:14px;bottom:14px;pointer-events:auto;border-radius:14px;overflow:hidden;" +
+      "#jev-debug-hud .jpanel{position:fixed;right:14px;bottom:14px;pointer-events:none;border-radius:14px;overflow:hidden;" +
       "background:rgba(15,19,25,.66);backdrop-filter:blur(18px) saturate(140%);-webkit-backdrop-filter:blur(18px) saturate(140%);" +
       "border:1px solid rgba(255,255,255,.12);box-shadow:0 12px 36px rgba(0,0,0,.38)}" +
-      "#jev-debug-hud .jh{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;user-select:none}" +
+      // Only the header takes input: the panel sits over the page, and everything
+      // behind it must stay clickable for the human and for the driver. `.jx` is the
+      // same rule for the header, set by the executor around a synthesized click.
+      "#jev-debug-hud .jh{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;user-select:none;" +
+      "pointer-events:auto}" +
+      "#jev-debug-hud.jx *{pointer-events:none !important}" +
       "#jev-debug-hud .jdot{width:8px;height:8px;border-radius:50%;flex:none}" +
       "#jev-debug-hud .jk{font-size:10px;text-transform:uppercase;letter-spacing:.08em;opacity:.55;margin:10px 0 4px}" +
       "#jev-debug-hud .jbody{padding:0 12px 12px;max-height:52vh;overflow:auto}" +

@@ -472,9 +472,17 @@ def _harness(tmp_path, spec):
         "e.matches=()=>!!spec.disabled;"
         "e.closest=()=>null;e.readOnly=!!spec.readOnly;e.getAttribute=()=>spec.readonly||null;"
         "e.getBoundingClientRect=()=>({x:100,y:200,width:80,height:30});"
-        "e.contains=()=>true;e.tagName='A';"
+        "e.contains=(n)=>n===e;e.tagName='A';"
+        # The hit stack, topmost first: the driver's overlay, then a page overlay, then
+        # the target. `topAt` mirrors snapshot.js: the first node outside the HUD.
+        "const hud={closest:(s)=>(s==='[data-jev-hud]'?hud:null)};"
+        "const cover={closest:()=>null};"
+        "const stack=[];if(spec.hud)stack.push(hud);if(spec.cover)stack.push(cover);stack.push(e);"
+        "document.elementsFromPoint=()=>stack;"
+        "document.elementFromPoint=()=>stack[0];"
+        "c.topAt=(x,y)=>{const s=document.elementsFromPoint(x,y)||[];"
+        "return s.find(n=>n&&!(n.closest&&n.closest('[data-jev-hud]')))||null;};"
         "window.__jevFast=c;c.nodes.set(7,e);"
-        "document.elementFromPoint=()=>e;"
         "const out=eval(fs.readFileSync(process.argv[3],'utf8'));"
         "process.stdout.write(JSON.stringify(out));"
         % (json.dumps(KEY), json.dumps(GUARD))
@@ -514,3 +522,28 @@ def test_the_probe_reports_no_opacity_where_the_engine_cannot(tmp_path):
     got = _harness(tmp_path, spec)
     assert got[2] == [True, True, True, True, True]
     assert got[3]["opacity"] is None
+
+
+@node_only
+def test_the_overlay_exemption_is_only_for_the_drivers_own_layer(tmp_path):
+    """books.toscrape's 'next' link, scrolled into view, lands under the debug panel:
+    `elementFromPoint` returned the panel and the probe refused the click with
+    `not_actionable` while `enabled`, `visible` and `boxed` were all true.
+
+    The exception is narrow: a page modal over the target must still read `hit: false`,
+    or the click would be sent to the overlay instead of the page."""
+    over_hud = {"element": {"label": "next"}, "visible": True, "visibleStrict": True, "hud": True}
+    assert _harness(tmp_path, over_hud)[2] == [True, True, True, True, True]
+    over_page = {"element": {"label": "next"}, "visible": True, "visibleStrict": True, "cover": True}
+    assert _harness(tmp_path, over_page)[2][3] is False
+
+
+def test_the_page_side_hit_stack_ignores_the_overlay():
+    """`c.topAt` is the one place the exemption lives; hud.js marks the layer with
+    `data-jev-hud`, which is what it filters on."""
+    from pathlib import Path
+
+    source = Path("jev_driver/snapshot.js").read_text()
+    assert "cache.topAt" in source
+    assert "elementsFromPoint" in source
+    assert "'[data-jev-hud]'" in source

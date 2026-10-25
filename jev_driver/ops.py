@@ -82,6 +82,27 @@ def _focus_covered_field(evaluate, action) -> bool:
     return focused is True
 
 
+def _hud_out_of_the_way(call, off: bool) -> None:
+    """Take the debug overlay out of hit-testing while pointer input is dispatched.
+
+    The panel is the driver's own layer, fixed over the page; at the coordinates of a
+    target that sits under it, a synthesized click would land on the panel instead of
+    the page. Cleanup must never fail a click that already happened: a navigation
+    mid-dispatch destroys the document, and the next one installs its own overlay.
+    """
+    try:
+        call(
+            "Runtime.evaluate",
+            expression=(
+                "(() => { const root = document.getElementById('jev-debug-hud');"
+                f" if (root) root.classList.{'add' if off else 'remove'}('jx'); return true; }})()"
+            ),
+            returnByValue=True,
+        )
+    except Exception:
+        pass
+
+
 def browser_operation(request):
     from .browser import StalePage
 
@@ -133,8 +154,9 @@ def browser_operation(request):
               const hit=()=>{
                 const r=e.getBoundingClientRect();
                 x=r.x+r.width/2; y=r.y+r.height/2;
+                const top=window.__jevFast.topAt(x,y);
                 return r.width && r.height && x>=0 && y>=0 && x<innerWidth && y<innerHeight &&
-                  e.contains(document.elementFromPoint(x,y));
+                  !!top && e.contains(top);
               };
               if (!hit()) {
                 e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
@@ -158,8 +180,12 @@ def browser_operation(request):
                 raise StalePage("Target changed or is covered. Observe again.")
             if kind != "select":
                 x, y = target["x"], target["y"]
-                for event in ("mousePressed", "mouseReleased"):
-                    call("Input.dispatchMouseEvent", type=event, x=x, y=y, button="left", clickCount=1)
+                _hud_out_of_the_way(call, True)
+                try:
+                    for event in ("mousePressed", "mouseReleased"):
+                        call("Input.dispatchMouseEvent", type=event, x=x, y=y, button="left", clickCount=1)
+                finally:
+                    _hud_out_of_the_way(call, False)
                 if kind == "fill":
                     _insert_fill(call, request.get("text") or "")
             via = "pointer"
