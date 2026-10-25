@@ -25,7 +25,7 @@ jev_driver/
   probe.py              fingerprinting, read-only freshness probe
   ops.py                CDP read/act executor (browser_operation)
   discover.py           provision pane (cmux-first, else terminal-browser --split)
-  instances.py          process evidence, spawn notes, herdr/root-terminal rules
+  instances.py          herdr/root-terminal placement rule (refuses nesting)
   model.py              Jev choose() + typing helper
   questions.py          decision protocol text
 ```

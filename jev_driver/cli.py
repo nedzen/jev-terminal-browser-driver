@@ -5,17 +5,18 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from plugin.core.result import build_tick_row
 from plugin.core.trace import build_trace_record, last_decision, target_labels, top_probs
 
+from . import __version__
 from . import browser as browser_mod
-from . import instances as proc_mod
 from . import model as model_mod
 from .browser import _log_continuity, find_continuable_page, set_lease
-from .cdp import connect, list_browsers
+from .cdp import connect
 from .discover import WatchUnavailable, discover
 from .drive_agent import TIME_BUDGET_WHY, DriveAgent, _why
 from .preflight import preflight
@@ -185,82 +186,9 @@ def _final_view(snap: dict, browser) -> dict:
     }
 
 
-def _record_processes(goal) -> None:
-    """Close-time spawn/orphan evidence. Never raises (safe for ``finally``)."""
-    try:
-        write_event(proc_mod.process_evidence(goal=goal))
-    except Exception:
-        return
-
-
-def _instance_pid(ws_url):
-    """Pid of the terminal-browser serving ``ws_url``, or None. Never raises."""
-    try:
-        port = urlsplit(ws_url or "").port
-    except ValueError:
-        return None
-    if not port:
-        return None
-    try:
-        rows = list_browsers().get("browsers") or []
-    except Exception:
-        return None
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        try:
-            if int(row.get("cdpPort")) != port:
-                continue
-            pid = int(row.get("pid"))
-        except (TypeError, ValueError):
-            continue
-        return pid if pid > 0 else None
-    return None
-
-
-def _metrics_of(agent):
-    """This run's ``Metrics``, or None for an agent that has none. Never raises."""
-    try:
-        return getattr(agent, "metrics", None)
-    except Exception:
-        return None
-
-
-def _bind_run(agent, goal) -> None:
-    """Bind goal digest onto metrics. Never raises."""
-    metrics = _metrics_of(agent)
-    if metrics is None:
-        return
-    try:
-        metrics.bind_run(goal)
-    except Exception:
-        return
-
-
-def _note_stop(agent) -> None:
-    """Record stop reason before close freezes the snapshot. Never raises."""
-    metrics = _metrics_of(agent)
-    if metrics is None:
-        return
-    try:
-        reason = (getattr(agent, "state", None) or {}).get("stop_reason")
-        if reason is not None:
-            metrics.record_stop(reason)
-    except Exception:
-        return
-
-
-def _run_event(identity, *, stage: str, agent=None) -> dict:
+def _run_event(identity, *, stage: str) -> dict:
     """Per-run log record (start + finish share ``run_id``)."""
-    record = {"event": "run", "stage": stage, **(identity or {})}
-    metrics = _metrics_of(agent)
-    if metrics is None:
-        return record
-    try:
-        record["metrics"] = metrics.snapshot()
-    except Exception:
-        return record
-    return record
+    return {"event": "run", "stage": stage, **(identity or {})}
 
 
 def parse_args(argv=None):
@@ -351,9 +279,6 @@ def _discover_browser(args, launch: str):
         )
     except WatchUnavailable as exc:
         return _print_blocked(str(exc), stream=sys.stdout, flush=True)
-    if found.auto_launched:
-        # Pid from ls --all --json matched by this run's CDP port.
-        proc_mod.note_spawn("terminal-browser", _instance_pid(found.ws_url))
     return found
 
 
@@ -403,18 +328,21 @@ def _open_agent(args, *, plan: dict, found, visibility: str):
             meta["continuity"] = continuity
         print(json.dumps(meta), flush=True)
     identity = {
+        # One id for this run's start and finish lines. It is the pane-idle signal
+        # the live harness reads: an id that started and never finished means a
+        # drive is still in flight (or died), so the next run must wait.
+        "run_id": uuid.uuid4().hex,
         "goal": args.goal,
         "url": args.url,
         "continuity": continuity or ("new-tab" if plan["tab"] == "new" else "target"),
         "target_id": plan["target_id"],
         "source": found.source,
         "visibility": visibility,
-        "version": proc_mod.write_version_manifest(),
+        "version": __version__,
     }
     agent_cls = WatchAgent if args.watch else DriveAgent
     extra = {} if args.time_budget_s is None else {"time_budget_s": args.time_budget_s}
     agent = agent_cls(plan["agent_url"], args.goal, screenshots=False, debug=args.debug, **extra)
-    _bind_run(agent, args.goal)
     return agent, identity
 
 
@@ -481,7 +409,6 @@ def _drive(args) -> int:
     """Discover a browser, lease a tab, run ticks."""
     url = args.url
     launch = url or DEFAULT_LAUNCH
-    proc_mod.reset_spawns()
     found = _discover_browser(args, launch)
     if isinstance(found, int):
         return found
@@ -495,7 +422,7 @@ def _drive(args) -> int:
         if err is not None:
             return err
         agent, identity = _open_agent(args, plan=plan, found=found, visibility=visibility)
-        write_event(_run_event(identity, stage="start", agent=agent))
+        write_event(_run_event(identity, stage="start"))
         refused = _refuse_unsupported(args, agent)
         if refused is not None:
             return refused
@@ -515,16 +442,12 @@ def _drive(args) -> int:
             )
             return 1
     finally:
-        _note_stop(agent)
-        try:
-            if agent is not None:
-                agent.close()
-        finally:
+        if agent is not None:
+            agent.close()
             try:
-                if agent is not None:
-                    write_event(_run_event(identity, stage="finish", agent=agent))
-            finally:
-                _record_processes(args.goal)
+                write_event(_run_event(identity, stage="finish"))
+            except Exception:
+                pass
 
 
 def main(argv=None) -> int:

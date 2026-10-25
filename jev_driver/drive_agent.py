@@ -6,7 +6,6 @@ import time
 from pathlib import Path
 
 from .browser import Browser, StalePage, without_counts
-from .metrics import Metrics, instrument_browser
 from .model import action_space, choose, field_context, field_text
 from .questions import MAX_STEPS
 from .readiness import (
@@ -125,7 +124,6 @@ class DriveAgent:
     """Observe → decide → act, with finish/stop gates and optional debug HUD."""
 
     def __init__(self, url, goals, *, debug=False, time_budget_s=None, record_dir=None, screenshots=False):
-        started = time.perf_counter()
         task = goals.strip() if isinstance(goals, str) else "\n".join(goals).strip()
         if not task:
             raise ValueError("Supply a task")
@@ -157,8 +155,6 @@ class DriveAgent:
         if self.record_dir:
             self.record_dir.mkdir(parents=True, exist_ok=True)
             (self.record_dir / "000000.jpg").write_bytes(base64.b64decode(page["screenshot"]))
-        self._metrics = Metrics()
-        self._metrics.record_startup((time.perf_counter() - started) * 1000)
         self.debug = debug
         # Optional inner deadline; timeout_s stays the outer subprocess kill.
         self.time_budget_s = None if time_budget_s in (None, "") else int(time_budget_s)
@@ -173,7 +169,6 @@ class DriveAgent:
         browser = self.state.get("browser")
         if browser is not None:
             browser.debug = debug
-            instrument_browser(browser, self._metrics)
             if debug:
                 browser.paint_hud(self._hud_payload())
 
@@ -305,34 +300,9 @@ class DriveAgent:
         )
         return self.snapshot()
 
-    @property
-    def metrics(self) -> Metrics:
-        """This run's counters. Created on demand, so a bare instance still works."""
-        if self.__dict__.get("_metrics") is None:
-            self.__dict__["_metrics"] = Metrics()
-        return self.__dict__["_metrics"]
-
     def close(self) -> None:
-        """Close the browser, then write this run's counters. Metrics never break cleanup."""
-        started = time.perf_counter()
-        try:
-            self.browser.close()
-        finally:
-            self._write_metrics((time.perf_counter() - started) * 1000)
-
-    def _write_metrics(self, cleanup_ms: float) -> None:
-        """Freeze and write once per run, next to the run log. Never raises."""
-        if getattr(self, "_metrics_written", False):
-            return
-        self._metrics_written = True
-        try:
-            state = self.state or {}
-            metrics = self.metrics
-            metrics.record_cleanup(cleanup_ms)
-            metrics.finish(state.get("status"), getattr(self, "_metrics_error", None))
-            metrics.write()
-        except Exception:
-            return
+        """Close the browser. Never let cleanup raise out of a finished run."""
+        self.browser.close()
 
     def _start_time_budget(self) -> None:
         """Start the clock at the first decision, so opening the tab spends none of it."""
@@ -371,7 +341,6 @@ class DriveAgent:
                 return self._stop_time_budget()
             self._start_time_budget()
             snap = self._core_command(name, body)
-            self.metrics.record_jev((self.state.get("decision") or {}).get("latency_ms"))
             self._paint_hud()
             return snap
         if name == "act":
@@ -390,12 +359,9 @@ class DriveAgent:
                 self._paint_hud()
                 return self.snapshot()
             steps_before = len(self.state.get("history") or [])
-            typed_before = len(self.state.get("text_calls") or [])
             try:
                 snap = self._core_command("act", body)
             except StalePage as exc:
-                self._note_text_helper(typed_before)
-                self.metrics.record_stale()
                 decision = (self.state.get("decisions") or [None])[-1] or {}
                 write_event(
                     {
@@ -416,9 +382,7 @@ class DriveAgent:
                 if self._note_unexecuted(exc):
                     self._paint_hud()
                     return self.snapshot()
-                self._metrics_error = exc
                 raise
-            self._note_text_helper(typed_before)
             if chosen is not None and len(self.state.get("history") or []) > steps_before:
                 self._remember_click(chosen, page, (self.state.get("page") or {}).get("url"))
             self._unexecuted_key = None
@@ -461,12 +425,6 @@ class DriveAgent:
             }
         )
 
-    def _note_text_helper(self, before: int) -> None:
-        """Count helper calls by how many the loop appended, so a cached value costs nothing."""
-        for row in (self.state.get("text_calls") or [])[before:]:
-            if isinstance(row, dict):
-                self.metrics.record_text_helper(row.get("latency_ms"))
-
     def _decision_label(self, decision: dict, page: dict | None = None) -> str:
         """Readable label for the chosen target, or "" (never a bare target key)."""
         operation = (decision.get("operation") or "").lower()
@@ -508,7 +466,6 @@ class DriveAgent:
         except (RuntimeError, ValueError) as exc:
             write_event({"event": "retry_fill", "goal": state.get("goal"), "label": label, "why": str(exc)})
             return None
-        self.metrics.record_text_helper(helper.get("latency_ms") if isinstance(helper, dict) else None)
         action = None
         for _ in range(2):
             page = browser._observe_once(screenshot=False)
@@ -530,7 +487,6 @@ class DriveAgent:
                 browser.act(action, page, text=text)
                 break
             except StalePage:
-                self.metrics.record_stale()
                 action = None
         if action is None:
             return None
@@ -592,7 +548,6 @@ class DriveAgent:
                 browser.act(action, page, reprobe=False)
                 break
             except StalePage:
-                self.metrics.record_stale()
                 action = None
         if action is None:
             write_event(
@@ -819,7 +774,7 @@ class DriveAgent:
         try:
             browser.act(scroll, page)
         except StalePage:
-            self.metrics.record_stale()
+            pass
         state["page"] = browser.observe(screenshot=getattr(self, "screenshots", False))
         history = state.setdefault("history", [])
         history.append(

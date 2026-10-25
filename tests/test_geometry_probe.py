@@ -291,14 +291,6 @@ def _target():
     return {"kind": "click", "node": 7, "label": "Learn more"}
 
 
-class _StubMetrics:
-    def record_stale(self):
-        return None
-
-    def snapshot(self):
-        return {}
-
-
 class _RecordingBrowser:
     """Records whether each act asked for a re-probe, and never raises."""
 
@@ -333,8 +325,6 @@ def test_the_click_retry_actually_asks_for_the_single_probe():
     agent._would_undo = lambda action, page: False
     agent._time_budget_spent = lambda: False
     agent.screenshots = False
-    # `metrics` is a property with no setter; write the attribute it reads.
-    agent.__dict__["_metrics"] = _StubMetrics()
     agent._retry_click(WITH_CRITERIA)
     assert browser.reprobe_flags == [False]
 

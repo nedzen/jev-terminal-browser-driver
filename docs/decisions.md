@@ -100,11 +100,25 @@ git; this file keeps the *why* that product code no longer narrates.
 ### D11 — Module seams
 
 - **Decision:** `browser.py` + `lease` / `probe` / `ops`; `DriveAgent` owns the
-  loop (`agent.py` is `Agent = DriveAgent`); `instances.py` folds former
-  processes+lifecycle; drop unused live `regress` / baseline path.
+  loop (`agent.py` is `Agent = DriveAgent`); drop unused live `regress` /
+  baseline path.
 - **Why:** Reviewable seams; one loop owner; less dead surface.
 - **Rejected:** Production reaper without a caller; keeping dual Agent/
   DriveAgent as separate upstream-verbatim forever.
+
+### D12 — Drop the product's fleet forensics
+
+- **Context:** `metrics.py` wrote a per-run aggregate nobody read; the process
+  half of `instances.py` (pid tables, zombie/orphan reports, spawn tracking,
+  implementation hashes, version manifests) only fed evidence lines into
+  `drive.jsonl`. The live harness measures itself caller-side.
+- **Decision:** Remove both. Keep the run event's `run_id` (the pane-idle
+  signal) and the package `version`; keep `instances.py` as the herdr/
+  root-terminal refusal only.
+- **Why:** No tool result read the data, and 1,400 production + 2,300 test lines
+  carried more surface than the three-tool contract.
+- **Rejected:** Moving it behind a debug flag — a diagnostics module with no
+  reader is still a module to maintain.
 
 ## Adapter & measurement
 

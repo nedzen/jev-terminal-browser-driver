@@ -8,7 +8,6 @@
 | [known-issues.md](known-issues.md) | Open faults and gotchas |
 | [roadmap.md](roadmap.md) | Open / parked / rejected work |
 | [live-ledger.jsonl](live-ledger.jsonl) | Append-only live run records |
-| [test-catalog.md](test-catalog.md) | Full pytest name index |
 | [../README.md](../README.md) | Install, tools, quick start |
 | [../CHANGELOG.md](../CHANGELOG.md) | User-facing versions |
 | [../AGENTS.md](../AGENTS.md) | Contributor agreement |

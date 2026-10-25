@@ -19,7 +19,6 @@ this file is about the guard *not* firing.
 import pytest
 
 from jev_driver.drive_agent import DriveAgent
-from jev_driver.metrics import _STOP_REASONS, _stop_reason
 from jev_driver.readiness import (
     REASON_WHY,
     end_state_reached,
@@ -241,15 +240,6 @@ def test_the_rescue_converts_to_done_with_its_own_stop_reason(monkeypatch):
     snap = agent._look_further()
     assert snap["status"] == "done"
     assert agent.state["stop_reason"] == "end_state_reached"
-
-
-def test_the_rescue_survives_the_metrics_stop_vocabulary(monkeypatch):
-    """An unrecognised reason collapses to "other" in metrics.json, which would
-    erase the distinction between this rescue and a plain BLOCKED. The vocabulary
-    is closed, so the new reason has to be added to it."""
-    monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
-    assert "end_state_reached" in _STOP_REASONS
-    assert _stop_reason("end_state_reached") == "end_state_reached"
 
 
 def test_the_rescue_explains_itself_in_the_agents_words(monkeypatch):

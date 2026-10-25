@@ -28,6 +28,16 @@ All notable user-facing changes, newest first. Version numbers follow
 - A wheel built from a working tree no longer packages `plugin/.crush` agent
   state, `.cursor`, tests, docs, or the live harness.
 
+### Removed
+
+- **Product metrics and process forensics.** `~/.cache/wwwdrive/metrics.json` is
+  no longer written; the pid/zombie/orphan/spawn/impl-hash/version-manifest
+  evidence lines are gone from `drive.jsonl`. No tool result read them, and the
+  live harness measures itself caller-side. The run event keeps a `run_id` (the
+  pane-idle signal) and the package `version`.
+- `docs/test-catalog.md` (a 950-line stale index of pytest names; use
+  `pytest --collect-only`).
+
 ## 1.1.0
 
 ### Changed
