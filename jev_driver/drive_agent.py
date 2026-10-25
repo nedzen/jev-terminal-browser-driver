@@ -13,7 +13,10 @@ from plugin.core.trace import label_of  # noqa: F401 — re-exported: callers im
 from . import act_retry
 from .act_retry import RetryMethods
 from .browser import Browser, StalePage
-from .gates import FinishGates
+from .gates import (
+    FinishGates,
+    _top_operation,  # noqa: F401 — re-exported: callers import it from here
+)
 from .hud import hud_payload
 from .model import action_space, choose, field_context, field_text
 from .questions import MAX_STEPS
@@ -30,13 +33,6 @@ _why = why_text
 _click_named = act_retry._click_named
 
 _TERMINAL = {"DONE", "BLOCKED"}
-
-
-def _top_operation(decision) -> str | None:
-    probs = (decision or {}).get("operation_probabilities") or {}
-    if not probs:
-        return None
-    return max(probs.items(), key=lambda kv: float(kv[1] or 0))[0]
 
 
 def _performs_input(decision) -> bool:

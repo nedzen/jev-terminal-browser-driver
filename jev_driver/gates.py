@@ -20,8 +20,6 @@ from .readiness import (
     verdict,
 )
 
-_TERMINAL = {"DONE", "BLOCKED"}
-
 
 def _top_operation(decision) -> str | None:
     probs = (decision or {}).get("operation_probabilities") or {}
