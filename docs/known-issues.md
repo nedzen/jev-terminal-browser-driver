@@ -24,6 +24,11 @@ only rules that still affect the product or how you test it.
    BLOCKED must **wait/hydrate**, not rescue immediately (Kalshi / Polymarket / X).
 3. **Live isolation:** quarantine `last-page.json` between tests; harness waits
    for log quiet (~2s) between manifests. Ambient cmux splits pollute leak tests.
+   A live surface also refuses `close-surface` without `--force` while its
+   provisioned command runs, and cmux re-assigns surface refs as panes go away:
+   a cleanup that treats that refusal as final leaks a pane per run, and a batch
+   of refs captured up front addresses the wrong panes. Close one surface at a
+   time and force-retry only on `confirmation_required`.
 4. **Never `Target.closeTarget`** on terminal-browser Electron (TUI PageHost crash).
 5. **Do not add exists-checks** on cmux socket detection in unit tests (fake paths).
 6. **Env isolation:** tests asserting routing must clear `CMUX_*` / `HERDR_*`.

@@ -640,7 +640,7 @@ def _cmux_panes():
     return {pane["ref"]: list(pane.get("surface_refs") or []) for pane in panes}
 
 
-def _cmux_close(surface_ref):
+def _cmux_close(surface_ref, *, force=False):
     """Close one surface, so the pane the test opened does not outlive it.
 
     `--workspace` is not optional here. cmux rejects an explicit `--surface`
@@ -649,16 +649,67 @@ def _cmux_close(surface_ref):
     is exactly the leak this hygiene rule exists to prevent, and it fails silently
     unless the return code is checked.
 
+    A live surface refuses to close without `--force`, and on a healthy run the
+    provisioned command is still running in the pane we just opened, so the first
+    close is refused *every* time: cmux answers
+    `confirmation_required: ... retry with force=true`. Treating that as a failure
+    leaked one pane per run and turned every later leak assertion red, including
+    runs of code that never touched provisioning. The retry is bounded to that one
+    documented answer, so a real refusal (bad surface, missing workspace) is still
+    reported instead of being force-killed.
+
     Returns None on success, or a short record of what cmux said.
     """
     argv = ["cmux", "close-surface", "--surface", surface_ref]
     workspace = (os.environ.get("CMUX_WORKSPACE_ID") or "").strip()
     if workspace:
         argv += ["--workspace", workspace]
+    if force:
+        argv.append("--force")
     result = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False)
     if result.returncode == 0:
         return None
-    return f"{surface_ref}:rc={result.returncode}:{(result.stderr or result.stdout or '').strip()[:120]}"
+    said = (result.stderr or result.stdout or "").strip()
+    if not force and "confirmation_required" in said:
+        return _cmux_close(surface_ref, force=True)
+    return f"{surface_ref}:rc={result.returncode}:{said[:120]}"
+
+
+def test_cmux_close_retries_with_force_when_the_surface_has_a_running_process(monkeypatch):
+    """The refusal cmux gives on a healthy run must not be read as a permanent no."""
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        if "--force" in argv:
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        refusal = "Error: confirmation_required: Surface has a running process; retry with force=true"
+        return subprocess.CompletedProcess(argv, 1, "", refusal)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setenv("CMUX_WORKSPACE_ID", "ws-1")
+
+    assert _cmux_close("surface:7") is None
+    assert "--force" not in calls[0]
+    assert calls[1] == ["cmux", "close-surface", "--surface", "surface:7", "--workspace", "ws-1", "--force"]
+
+
+def test_cmux_close_does_not_force_over_an_unrelated_refusal(monkeypatch):
+    """Only the documented confirmation hint earns a force retry."""
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 2, "", "Error: workspace_not_found")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setenv("CMUX_WORKSPACE_ID", "ws-1")
+
+    complaint = _cmux_close("surface:7")
+
+    assert len(calls) == 1
+    assert complaint is not None
+    assert "workspace_not_found" in complaint
 
 
 def _browser_pids():
