@@ -5,10 +5,17 @@ it out of `DriveAgent` keeps the decision loop free of label formatting, probabi
 rounding and token totals, none of which the loop reads back.
 """
 
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
 from plugin.core.trace import label_of
 
+from .lease import hud_open, save_hud_open
 from .model import action_space
 from .readiness import degenerate, why_text
+
+HUD_JS = Path(__file__).with_name("hud.js").read_text()
 
 
 def _ranked(probs, limit=6):
@@ -107,3 +114,64 @@ def hud_payload(state) -> dict:
         "step": len(history),
         "usage": usage,
     }
+
+
+class HudPaint:
+    """Install, paint, and restore the in-page panel (mixed into Browser)."""
+
+    def _install_hud(self):
+        """Repaint the saved panel on every new document in this tab while attached."""
+        if getattr(self, "_hud_installed", False) or not self.session:
+            return
+        source = (
+            HUD_JS
+            + "\nif (document.readyState === 'loading') {"
+            " document.addEventListener('DOMContentLoaded', () => window.__jevHudRestore()); }"
+            " else { window.__jevHudRestore(); }"
+        )
+        try:
+            self.call("Page.addScriptToEvaluateOnNewDocument", source=source)
+            self._hud_installed = True
+        except RuntimeError:
+            return
+
+    def _keep_hud_toggle(self):
+        """The user may have toggled the panel since the last paint. Save it before the document goes away."""
+        opened = self._value_quietly("window.__jevHudOpen")
+        if isinstance(opened, bool) and opened != hud_open():
+            save_hud_open(opened)
+
+    def _hud_eval(self, expression):
+        opened = self._value_quietly(HUD_JS + "\n" + expression)
+        if isinstance(opened, bool) and opened != hud_open():
+            save_hud_open(opened)
+
+    def paint_hud(self, payload):
+        """Draw the panel. The stamp lives here, not in each caller's payload.
+
+        The panel outlives the paint: every later read re-installs it from
+        sessionStorage, so it has to carry its own time to be able to say how old
+        it is. One stamping site means a read, a drive and any future painter all
+        age correctly instead of each remembering to.
+        """
+        if not getattr(self, "debug", False) or not self.session:
+            return
+        self._install_hud()
+        stamped = {
+            **payload,
+            "open": hud_open(),
+            "painted_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        }
+        self._hud_eval("window.__jevHudPaint(" + json.dumps(stamped) + ");")
+
+    def restore_hud(self):
+        """Show the last saved panel without a new decision.
+
+        The `true` is the restored flag: the panel labels itself as a snapshot of
+        an older decision rather than passing for the page's current state.
+        """
+        if not getattr(self, "debug", False) or not self.session:
+            return
+        self._install_hud()
+        self._hud_eval("window.__jevHudRestore(true);")
+
