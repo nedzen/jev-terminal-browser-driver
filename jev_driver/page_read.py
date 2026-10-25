@@ -99,7 +99,8 @@ def read_expression(script: str | None, scrolls: int, *, as_expression: bool = F
         " if (typeof value === 'function') value = await value();"
         f" const text = JSON.stringify(value);"
         f" if (text == null) return {{ error: 'script returned undefined' }};"
-        f" if (text.length > {MAX_RESULT}) return {{ truncated: true, json: text.slice(0, {MAX_RESULT}) }};"
+        f" if (text.length > {MAX_RESULT}) return {{ truncated: true, length: text.length,"
+        f" limit: {MAX_RESULT}, json: text.slice(0, {MAX_RESULT}) }};"
         f" return {{ json: text }}; }})()"
     )
 
@@ -222,12 +223,25 @@ def _read_once(browser, script: str | None, scrolls: int) -> dict:
             "title": value.get("title") or "",
             "outline": value.get("outline") or [],
         }
+    if value.get("truncated"):
+        # The envelope carries a prefix of the JSON text, which cannot be parsed. Say
+        # "too big", not "not JSON": the caller's script was fine and the fix is a
+        # narrower script. This path used to answer `script result was not JSON`.
+        length = value.get("length")
+        limit = value.get("limit") or MAX_RESULT
+        size = f"{length:,} characters" if isinstance(length, int) else "more than the cap allows"
+        return {
+            "success": False,
+            "url": url,
+            "truncated": True,
+            "error": (
+                f"script returned {size}, over the {limit:,}-character read cap; "
+                "narrow the script (the value was cut, so it cannot be parsed)"
+            ),
+        }
     raw = value.get("json")
     try:
         data = json.loads(raw) if isinstance(raw, str) else raw
     except json.JSONDecodeError:
         return {"success": False, "url": url, "error": "script result was not JSON"}
-    out = {"success": True, "url": url, "data": data}
-    if value.get("truncated"):
-        out["truncated"] = True
-    return out
+    return {"success": True, "url": url, "data": data}
