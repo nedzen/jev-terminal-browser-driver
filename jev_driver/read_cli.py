@@ -5,15 +5,21 @@ Packaged so `wwwdrive read` works without a checkout; `scripts/read.py` is a shi
 """
 
 import argparse
-import json
+import sys
 
-from . import browser as browser_mod
-from .browser import Browser, _log_continuity, set_lease
+from .browser import Browser, _log_continuity, set_lease  # noqa: F401 — plan_lease reads them via this module
 from .cdp import connect
-from .cli import DEFAULT_LAUNCH, choose_lease, continuable_or_adopted, no_page_error
+from .cli import (
+    DEFAULT_LAUNCH,
+    continuable_or_adopted,  # noqa: F401 — plan_lease reads it via this module
+    emit_json,
+    plan_lease,
+)
 from .discover import WatchUnavailable, discover
 from .page_read import read_hud_detail, read_hud_payload, read_page
 from .runlog import write_event
+
+BLOCKED_KEYS = {"success": False, "status": "blocked"}
 
 
 def parse_args(argv=None):
@@ -29,34 +35,32 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def _blocked(error: str) -> int:
+    """Read's refusal shape: no browser, no page, or a dead endpoint. Exit 1."""
+    emit_json({**BLOCKED_KEYS, "error": error})
+    return 1
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     launch = args.url or DEFAULT_LAUNCH
     try:
         found = discover(explicit=args.cdp_url, launch_url=launch, background=args.background)
+        connect(found.ws_url)
     except WatchUnavailable as exc:
-        print(json.dumps({"success": False, "status": "blocked", "error": str(exc)}), flush=True)
-        return 1
-    connect(found.ws_url)
-    continuable = (None, None)
-    dropped = None
-    if not args.target_id:
-        _log_continuity("lookup")
-        continuable = continuable_or_adopted()
-        dropped = None if continuable[0] else browser_mod.LAST_CONTINUITY
-    plan = choose_lease(
-        url=args.url,
-        target_id=args.target_id,
-        continuable=continuable,
-        default_url=launch,
-        dropped=dropped,
-    )
-    missing = no_page_error(plan, args.url)
-    if missing:
+        return _blocked(str(exc))
+    except (ValueError, RuntimeError, TimeoutError) as exc:
+        # discover() normalizes an explicit CDP URL and connect() opens it: both
+        # raise RuntimeError for a dead endpoint, and an uncaught one is a crash.
+        return _blocked(str(exc))
+
+    def refused(missing, plan):
         write_event({"event": "read", "success": False, "error": missing, "continuity": plan.get("continuity")})
-        print(json.dumps({"success": False, "status": "blocked", "error": missing}), flush=True)
-        return 1
-    set_lease(tab=plan["tab"], target_id=plan["target_id"], navigate=plan["navigate"])
+        return _blocked(missing)
+
+    plan, err = plan_lease(args, url=args.url, launch=launch, mod=sys.modules[__name__], refused=refused)
+    if err is not None:
+        return err
     browser = None
     try:
         browser = Browser(plan["agent_url"])
@@ -64,9 +68,7 @@ def main(argv=None) -> int:
         browser.restore_hud()
         # Paint before and after: a slow read must show as work in progress, and
         # the panel must end up describing the page this read actually touched.
-        browser.paint_hud(
-            read_hud_payload(url=args.url or "", script=args.script, scrolls=args.scrolls)
-        )
+        browser.paint_hud(read_hud_payload(url=args.url or "", script=args.script, scrolls=args.scrolls))
         result = read_page(browser, args.script, args.scrolls)
         browser.paint_hud(
             read_hud_payload(
@@ -78,7 +80,7 @@ def main(argv=None) -> int:
             )
         )
     except (ValueError, RuntimeError, TimeoutError) as exc:
-        result = {"success": False, "status": "blocked", "error": str(exc)}
+        result = {**BLOCKED_KEYS, "error": str(exc)}
         if browser is not None:
             browser.paint_hud(
                 read_hud_payload(
@@ -106,7 +108,7 @@ def main(argv=None) -> int:
             "outline": len(outline) if isinstance(outline, list) else None,
         }
     )
-    print(json.dumps(result), flush=True)
+    emit_json(result)
     return 0 if result.get("success") else 1
 
 

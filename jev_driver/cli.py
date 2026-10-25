@@ -15,7 +15,10 @@ from plugin.core.trace import build_trace_record, last_decision, target_labels, 
 from . import __version__
 from . import browser as browser_mod
 from . import model as model_mod
-from .browser import _log_continuity, adoptable_page, find_continuable_page, set_lease
+
+# `_log_continuity` and `set_lease` stay on this module: plan_lease reaches them
+# through the caller's own namespace, so a test patch on `cli.set_lease` fires.
+from .browser import _log_continuity, adoptable_page, find_continuable_page, set_lease  # noqa: F401
 from .cdp import connect
 from .discover import WatchUnavailable, discover
 from .drive_agent import TIME_BUDGET_WHY, DriveAgent, _why
@@ -246,9 +249,37 @@ def parse_args(argv=None):
     return args
 
 
+def emit_json(payload: dict, *, event: dict | None = None, stream=None, flush: bool = True) -> None:
+    """Print one JSON line, and optionally record the same payload in the run log.
+
+    One writer for both CLIs: the print and the event always describe the same
+    result, and a new entry point gets the contract by calling this.
+    """
+    if event is not None:
+        write_event(event)
+    print(json.dumps(payload), file=stream or sys.stdout, flush=flush)
+
+
 def _print_blocked(error: str, *, stream=None, flush: bool = False) -> int:
     """Print blocked status and return 1 (resolve stream at call time)."""
-    print(json.dumps({"status": "blocked", "error": error}), file=stream or sys.stderr, flush=flush)
+    emit_json({"status": "blocked", "error": error}, stream=stream or sys.stderr, flush=flush)
+    return 1
+
+
+def _blocked_fault(args, url, exc, *, why: bool = True) -> int:
+    """Report a refusal after discovery, log it, and exit 1. Never raises.
+
+    A dead endpoint, a lost CDP socket and a failed navigation all arrive here as
+    RuntimeError/ValueError/TimeoutError. Unreported they reach the caller as a
+    traceback ("driver failed with no output"); reported they are the same blocked
+    shape every other refusal uses.
+    """
+    message = str(exc) or exc.__class__.__name__
+    emit_json({"status": "blocked", "error": message}, stream=sys.stderr)
+    event = {"event": "blocked", "goal": args.goal, "status": "blocked", "error": message, "url": url}
+    if why:
+        event["why"] = message
+    write_event(event)
     return 1
 
 
@@ -295,34 +326,51 @@ def continuable_or_adopted():
     return continuable
 
 
-def _plan_lease(args, *, url, launch: str) -> tuple[dict | None, int | None]:
-    """Choose and install the tab lease. Returns (plan, None) or (None, exit)."""
+def plan_lease(args, *, url, launch: str, mod, refused) -> tuple[dict | None, int | None]:
+    """Choose and install the tab lease. Returns (plan, None) or (None, exit code).
+
+    The sequence both CLIs run: continue-or-adopt, choose the tab, refuse a
+    url-less call with nothing to reuse, install. `mod` is the caller's own module
+    so a test patch on the entry point's `continuable_or_adopted`/`set_lease` is
+    the binding that fires. `refused(missing, plan)` shapes the caller's refusal.
+    """
     continuable = (None, None)
     dropped = None
     if not args.target_id:
-        _log_continuity("lookup")
-        continuable = continuable_or_adopted()
+        mod._log_continuity("lookup")
+        continuable = mod.continuable_or_adopted()
         dropped = None if continuable[0] else browser_mod.LAST_CONTINUITY
     plan = choose_lease(
         url=url,
         target_id=args.target_id,
         continuable=continuable,
         default_url=launch,
-        navigate_explicit=args.navigate,
+        navigate_explicit=getattr(args, "navigate", True),
         dropped=dropped,
     )
     missing = no_page_error(plan, url)
     if missing:
-        write_event({"event": "blocked", "goal": args.goal, "error": missing, "continuity": plan.get("continuity")})
-        print(json.dumps({"status": "blocked", "error": missing, "reason": "no_page"}), flush=True)
-        return None, 1
-    set_lease(
+        return None, refused(missing, plan)
+    mod.set_lease(
         tab=plan["tab"],
         target_id=plan["target_id"],
-        browser_key=args.browser_key,
+        browser_key=getattr(args, "browser_key", None),
         navigate=plan["navigate"],
     )
     return plan, None
+
+
+def _plan_lease(args, *, url, launch: str) -> tuple[dict | None, int | None]:
+    """Drive's plan_lease: refuse a url-less call with nothing to reuse."""
+
+    def refused(missing, plan):
+        write_event(
+            {"event": "blocked", "goal": args.goal, "error": missing, "continuity": plan.get("continuity")}
+        )
+        emit_json({"status": "blocked", "error": missing, "reason": "no_page"})
+        return 1
+
+    return plan_lease(args, url=url, launch=launch, mod=sys.modules[__name__], refused=refused)
 
 
 def _open_agent(args, *, plan: dict, found, visibility: str):
@@ -339,7 +387,7 @@ def _open_agent(args, *, plan: dict, found, visibility: str):
         }
         if continuity:
             meta["continuity"] = continuity
-        print(json.dumps(meta), flush=True)
+        emit_json(meta)
     identity = {
         # One id for this run's start and finish lines. It is the pane-idle signal
         # the live harness reads: an id that started and never finished means a
@@ -360,8 +408,7 @@ def _open_agent(args, *, plan: dict, found, visibility: str):
 
 
 def _emit_tick(args, snap, rec):
-    print(json.dumps(rec), flush=True)
-    write_event(trace_fields(snap, rec, goal=args.goal))
+    emit_json(rec, event=trace_fields(snap, rec, goal=args.goal))
 
 
 def _refuse_unsupported(args, agent) -> int | None:
@@ -422,36 +469,29 @@ def _drive(args) -> int:
     """Discover a browser, lease a tab, run ticks."""
     url = args.url
     launch = url or DEFAULT_LAUNCH
-    found = _discover_browser(args, launch)
-    if isinstance(found, int):
-        return found
     agent = None
     identity: dict | None = None
     # try wraps every early return so finally still writes close-time evidence.
     try:
-        connect(found.ws_url)
-        visibility = "background" if args.background else "terminal-browser-pane"
-        plan, err = _plan_lease(args, url=url, launch=launch)
+        try:
+            found = _discover_browser(args, launch)
+            if isinstance(found, int):
+                return found
+            connect(found.ws_url)
+            plan, err = _plan_lease(args, url=url, launch=launch)
+        except (ValueError, RuntimeError, TimeoutError) as exc:
+            # A dead endpoint is a refusal too: discover() normalizes an explicit
+            # CDP URL and connect() opens it, and both raise RuntimeError before a
+            # tab exists. An uncaught one is a traceback to the caller.
+            return _blocked_fault(args, url, exc)
         if err is not None:
             return err
+        visibility = "background" if args.background else "terminal-browser-pane"
         try:
             agent, identity = _open_agent(args, plan=plan, found=found, visibility=visibility)
         except (ValueError, RuntimeError, TimeoutError) as exc:
             # Opening the tab can fail before any tick: a dead host, a refused page.
-            # Unreported it reaches the caller as a traceback ("driver failed with no
-            # output"); reported here it is the same blocked shape every refusal uses.
-            print(json.dumps({"status": "blocked", "error": str(exc)}), file=sys.stderr)
-            write_event(
-                {
-                    "event": "blocked",
-                    "goal": args.goal,
-                    "status": "blocked",
-                    "error": str(exc),
-                    "why": str(exc),
-                    "url": url,
-                }
-            )
-            return 1
+            return _blocked_fault(args, url, exc, why=False)
         write_event(_run_event(identity, stage="start"))
         refused = _refuse_unsupported(args, agent)
         if refused is not None:
@@ -459,18 +499,7 @@ def _drive(args) -> int:
         try:
             return _tick_loop(args, agent)
         except (ValueError, RuntimeError, TimeoutError) as exc:
-            print(json.dumps({"status": "blocked", "error": str(exc)}), file=sys.stderr)
-            write_event(
-                {
-                    "event": "blocked",
-                    "goal": args.goal,
-                    "status": "blocked",
-                    "error": str(exc),
-                    "why": str(exc),
-                    "url": url,
-                }
-            )
-            return 1
+            return _blocked_fault(args, url, exc)
     finally:
         if agent is not None:
             agent.close()
@@ -486,7 +515,7 @@ def main(argv=None) -> int:
         # Statuses only: no browser, no model call, no key material. Exit 0 either
         # way so a shell script can read the JSON without treating a missing
         # dependency as a crash.
-        print(json.dumps(preflight()))
+        emit_json(preflight())
         return 0
     rejected = _prepare_drive(args)
     if rejected is not None:
