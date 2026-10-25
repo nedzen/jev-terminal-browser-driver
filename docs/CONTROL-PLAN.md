@@ -20,8 +20,19 @@ in that session; nothing is from memory.
   60 s regression was one test waiting out `wait_pane_idle` (30 s × 2 retries);
   the refusal is now injected and the wait's own timeout stays clock-pinned.
   Total gate: 74 s → ~14 s.
+- **Forensics cut (`973964b`):** removed `metrics.py`, the process half of
+  `instances.py`, `docs/test-catalog.md`, and their tests — **−4,185 lines**.
+  No tool result read any of it. The run event keeps `run_id` (the pane-idle
+  signal) and the package version. Product suite 833 → **676 tests, 4.5 s**.
+- **One finish gate (`815ff27`):** a tick now builds `Evidence` once, asks
+  `verdict()` once, and dispatches the side effects; the three-method or-chain
+  is gone and `verdict()` no longer fabricates a decision/page to reach the DONE
+  floor. Behavior unchanged (676 green).
+- **RC wheel verified:** built from `main`, installed into a clean venv →
+  `wwwdrive-mcp` initializes, lists `drive/read/status`, `status` ready.
 - **Still open:** the 3 extra commits on `feat/slim-continue` (harness split,
-  `hud`/`act_retry`/`model_wire` split, docs handoff); M3–M6; live gate.
+  `hud`/`act_retry`/`model_wire` split, docs handoff); M3b (prune bypasses,
+  awaits live runs); M4–M6; live gate. Not pushed since `a5cdcb9`.
 
 ## 1. State of the world (verified)
 
