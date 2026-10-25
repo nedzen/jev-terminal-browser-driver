@@ -388,9 +388,10 @@ Ideas for the next battery; none of these are covered by the 24 cases above.
 - **Auth walls and 401 pages.** A read of a URL that redirects to a login form; and a
   drive whose goal needs an authenticated page. Checks that the error surface is honest
   when the page is a login shell rather than content.
-- **Mobile viewport.** `Emulation.setDeviceMetricsOverride` (375×812) before a drive:
-  the overlay is 340px wide against a 375px viewport, so the panel spans most of the
-  width and the F5 hit-test exemption becomes the common case, not the corner case.
+- **Narrow desktop pane.** A terminal split at 400–700px: the overlay is 340px
+  wide, so the panel covers most of such a pane and the F5 hit-test exemption
+  becomes the common case rather than the corner case. (Desktop only — mobile
+  is not a target.)
 - **Huge pages / truncation.** A page past 6000 chars of text and past `MAX_RESULT`
   (80k) script output: what `read` returns, whether `truncated: true` is set, and
   whether `page_is_shell`'s JSON fallback survives the cut at scale (F4's fallback is
@@ -405,3 +406,61 @@ Ideas for the next battery; none of these are covered by the 24 cases above.
 - **A restarted browser mid-drive.** Kill terminal-browser while a drive is between
   ticks: the adopted-tab path (`continuable_or_adopted`) is tested at start, not after
   a failure.
+
+---
+
+# Round 2 — 2026-10-25 (evening)
+
+Round 2 was delegated to the same durable agent and **stopped partway**: three fixes
+landed and were accepted, one was finished by the coordinator, and the per-environment
+battery was never run to completion. This section records exactly what is settled and
+what is still open, so nobody mistakes the table below for full coverage.
+
+## Scope change
+
+The product runs on **desktop only**. Mobile is not a target: `Emulation.setDeviceMetricsOverride`
+at phone sizes was dropped, and no mobile-specific fix was shipped. The overlay case that
+matters is a **narrow desktop pane** — terminal splits on this machine measure 469 / 589 /
+665 / 1450 px — because that is where the 340px panel competes with page content.
+
+## Fixes accepted in round 2
+
+| Commit | Finding | What changed |
+|---|---|---|
+| `5aa88ac` | Click trace gap | The executor's target evaluation now returns the coordinates it will use, the scroll position and the `topAt` answer (tag, short label, anchor href); `browser_operation` returns it as `dispatch` and `Browser.act` writes it into the act run-log event. Internal only — no tool-result field was added. This is what makes a "page unchanged" click diagnosable from the log instead of by re-measuring the page by hand. |
+| `048cbff` | Truncation reported as a malformed script | `read_expression` cuts JSON at `MAX_RESULT` (80k) and returns `{truncated: true, json: prefix}`. The prefix cannot be parsed, so `_read_once` answered `success: false, error: "script result was not JSON"` — blaming the caller's script for a value that was merely large, and the dead `out["truncated"]` line could never run. Now answers `success: false, truncated: true` with the size and the remedy ("narrow the script"). |
+| `04d8ec0` | A drive that dies after its first tick looks like a goal failure | When a drive faults after emitting tick rows, its final `{"status":"blocked","error":…}` goes to stderr. The handler only read stderr when stdout had no rows, so the caller got `error: null` and the last action as `why`. Now the drive's own reason is used when it exits non-zero with rows; ordinary blocked runs are unchanged. |
+| `65f12e0` | A killed browser escapes as a traceback | `_send_locked`, `connect` and `_recv_until` caught `websocket.WebSocketException` alone; a dead browser raises `BrokenPipeError`, an `OSError` that escaped the catch and reached the caller as a raw traceback instead of the `_connection_fault` shape every other browser-death path produces. Found by round 2 while exercising "restart mid-drive"; committed by the coordinator after gating the working tree. |
+
+Gate after these: **717 passed**, `ruff check .` clean (run with the browser shut down,
+then restarted).
+
+## Environment coverage — honest status
+
+| # | Environment | Status | Notes |
+|---|---|---|---|
+| 1 | Narrow **desktop** pane (400–700px) | **Not run in round 2** | The round-1 geometry work (`a805f02`) was measured against a 340×252 panel over books.toscrape's "next" link centre. Not re-measured at a deliberately narrow pane. |
+| 2 | Background CDP mode (`background: true`) | **Not run** | Supervisor only. |
+| 3 | Iframes | **Not run** | Expected to be a *documented limitation* (top document only), not a bug — needs confirming before it is reported as a defect. |
+| 4 | Cookie / consent wall | **Not run** | Exercised only incidentally on x.com. |
+| 5 | Auth wall / 401 | **Not run** | Needed to check the error surface is honest on a login shell. |
+| 6 | Slow page (`httpbin.org/delay/5`) | **Not run** | Settle cost on a deliberately slow response is unmeasured. |
+| 7 | Huge page / truncation | **Partly covered** | `048cbff` fixes the >80k script path and adds tests for it; the `page_is_shell` JSON fallback past a 6k text cut is still only tested near ~200 chars. |
+| 8 | Two servers on one tab | **Not run** | Concurrent *writes* (two drives on one tab) remain untested; the active/passive read pair is exercised throughout. |
+| 9 | Browser restart mid-drive | **Partly covered** | `65f12e0` fixes the broken-pipe escape found while setting this up; the full mid-drive kill sequence was not driven end to end. |
+| 10 | `time_budget_s` / `max_steps` boundaries | **Not run** | Round-1 usage was well inside the budgets. |
+
+The round-1 battery (`17 PASS / 6 FAIL / 1 INFO` → `22 PASS / 1 FAIL / 1 INFO`) is
+unchanged by round 2; the two remaining red cases are the ones listed under F6 and the
+github-issues flake.
+
+## Still open
+
+- **F6 (design call, unchanged).** A drive can reach the destination and still report
+  `blocked` because end-state rescue cannot evidence a goal whose words describe the
+  *source* ("On Hacker News"). Both candidate fixes weaken the false-DONE gate, so this
+  stays a decision for the owner, not a patch.
+- **`drive: github issues tab` flake.** 2 of 3 full batteries failed, 9/9 targeted runs
+  passed, and A/B showed the round-1 overlay fix is not involved. `5aa88ac` now records
+  coordinates, `topAt` and the act result, so the next occurrence can be diagnosed from
+  the log instead of by hand.
