@@ -123,6 +123,7 @@ def browser_operation(request):
     if operation == "act":
         action = request["action"]
         kind = action["kind"]
+        dispatch = None
         if kind == "enter":
             for event in ("keyDown", "keyUp"):
                 call(
@@ -150,11 +151,11 @@ def browser_operation(request):
               if (!e?.isConnected || e.matches(':disabled') || e.closest('[aria-disabled="true"],[inert]') ||
                   !e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})) return null;
               if (action.kind==='fill' && (e.readOnly || e.getAttribute('aria-readonly')==='true')) return null;
-              let x=0, y=0;
+              let x=0, y=0, top=null;
               const hit=()=>{
                 const r=e.getBoundingClientRect();
                 x=r.x+r.width/2; y=r.y+r.height/2;
-                const top=window.__jevFast.topAt(x,y);
+                top=window.__jevFast.topAt(x,y);
                 return r.width && r.height && x>=0 && y>=0 && x<innerWidth && y<innerHeight &&
                   !!top && e.contains(top);
               };
@@ -169,7 +170,14 @@ def browser_operation(request):
                 e.dispatchEvent(new Event('input',{bubbles:true}));
                 e.dispatchEvent(new Event('change',{bubbles:true}));
               }
-              return {x,y};
+              // Dispatch-time facts for the run log: the coordinates actually used and
+              // what the browser's hit test would route input to at that point. A click
+              // reported "page unchanged" cannot be diagnosed without them.
+              const anchor=top&&top.closest?top.closest('a'):null;
+              return {x,y,dispatch:{x:Math.round(x),y:Math.round(y),
+                scroll:{x:Math.round(scrollX),y:Math.round(scrollY)},
+                top:top?{tag:top.tagName,label:(top.innerText||'').replace(/\\s+/g,' ').trim().slice(0,60),
+                  href:anchor?anchor.href:null}:null}};
             })(""" + json.dumps(action) + ")")
             if target is None:
                 if kind == "select":
@@ -188,12 +196,16 @@ def browser_operation(request):
                     _hud_out_of_the_way(call, False)
                 if kind == "fill":
                     _insert_fill(call, request.get("text") or "")
+                dispatch = (target or {}).get("dispatch")
             via = "pointer"
         else:
             via = "wait"
         if kind == "scroll":
             via = "wheel"
-        return {"executed": action["id"], "via": via}
+        result = {"executed": action["id"], "via": via}
+        if isinstance(dispatch, dict):
+            result["dispatch"] = dispatch
+        return result
 
     info = evaluate(READ_STATE)
     if info is None:

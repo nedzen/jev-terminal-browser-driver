@@ -498,6 +498,10 @@ class Browser:
                 "label": action.get("label"),
                 "via": (result or {}).get("via") if isinstance(result, dict) else action.get("kind"),
                 "typed": (text or "")[:80] or None,
+                # Coordinates and the hit-test result at dispatch time. A click that
+                # reports "page unchanged" is otherwise unattributable: this says
+                # where it went and what the page had under that point.
+                "dispatch": (result or {}).get("dispatch") if isinstance(result, dict) else None,
             }
         )
         self.after_input = action if action["kind"] != "wait" else None
