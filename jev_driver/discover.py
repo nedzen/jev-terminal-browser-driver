@@ -7,7 +7,6 @@ does not nest inside the agent's herdr surface.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shlex
@@ -63,10 +62,11 @@ LAST: Discovery | None = None
 LEDGER_PATH = Path.home() / ".cache" / "wwwdrive" / "cmux-instance.json"
 
 
-def _ledger_key() -> str:
-    """Digest of CMUX_SOCKET_PATH for this session's ledger records."""
-    path = (os.environ.get("CMUX_SOCKET_PATH") or "").strip()
-    return hashlib.sha256(path.encode("utf-8")).hexdigest()[:16] if path else ""
+# The environment is read in one place: instances.py owns every CMUX_*/HERDR_*
+# lookup, and these names are re-exported so callers and tests keep one home.
+_ledger_key = _instances.ledger_key
+cmux_context = _instances.cmux_context
+_in_cmux_context = _instances.in_cmux_context
 
 
 def _read_ledger() -> dict | None:
@@ -194,20 +194,6 @@ def _provision_env() -> dict:
     return _instances.scrubbed_env()
 
 
-def cmux_context() -> dict | None:
-    """Socket (+ workspace) for cmux control, or None. No credentials returned."""
-    path = (os.environ.get("CMUX_SOCKET_PATH") or "").strip()
-    if not path:
-        return None
-    if not Path(path).exists():
-        return None  # stale socket path → fall through to adapter path
-    context = {"socket_path": path}
-    workspace = (os.environ.get("CMUX_WORKSPACE_ID") or "").strip()
-    if workspace:
-        context["workspace"] = workspace
-    return context
-
-
 def _terminal_browser_discovery() -> Discovery | None:
     try:
         data = list_browsers()
@@ -271,7 +257,7 @@ def _resolve_cmux() -> str | None:
     found = shutil.which("cmux")
     if found:
         return found
-    bundled = os.environ.get("CMUX_BUNDLED_CLI_PATH", "").strip()
+    bundled = _instances.cmux_bundled_cli()
     if bundled and Path(bundled).is_file() and os.access(bundled, os.X_OK):
         return bundled
     return None
@@ -285,6 +271,44 @@ def _provisioned_instance_discovery() -> Discovery | None:
     if record is None:
         return None
     return _instance_in_record(record)
+
+
+def _spawn_provisioner(argv, *, name: str, timeout_hint: str, failed: str, extra: str = ""):
+    """Run one provisioning command, translating every failure into WatchUnavailable."""
+    try:
+        completed = subprocess.run(
+            argv,
+            env=_provision_env(),
+            capture_output=True,
+            text=True,
+            timeout=PROVISION_TIMEOUT_S,
+        )
+    except FileNotFoundError as exc:
+        raise WatchUnavailable(f"{name} binary vanished: {exc}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise WatchUnavailable(f"{timeout_hint} timed out after {PROVISION_TIMEOUT_S}s. {WATCH_TERMINAL_NOTE}") from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()[-800:]
+        raise WatchUnavailable(
+            failed
+            + (f" — it said: {detail}" if detail else "")
+            + f" {WATCH_TERMINAL_NOTE}"
+            + (f" {extra}" if extra else "")
+        )
+    return completed
+
+
+def _poll_provisioned(read, *, tries: int, delay: float, failure: str) -> Discovery:
+    """Poll for the pane's CDP endpoint. Marks it auto-launched; never returns None."""
+    for attempt in range(1, tries + 1):
+        found = read()
+        if found:
+            found.auto_launched = True
+            found.visibility = "terminal-browser-pane"
+            return found
+        if attempt < tries:
+            time.sleep(delay)
+    raise WatchUnavailable(f"{failure} {WATCH_TERMINAL_NOTE}")
 
 
 def _provision_via_cmux(
@@ -302,41 +326,20 @@ def _provision_via_cmux(
     if context.get("workspace"):
         argv += ["--workspace", context["workspace"]]
     argv += ["--command", f"{shlex.quote(binary)} open {shlex.quote(url)}"]
-    try:
-        completed = subprocess.run(
-            argv,
-            env=_provision_env(),
-            capture_output=True,
-            text=True,
-            timeout=PROVISION_TIMEOUT_S,
-        )
-    except FileNotFoundError as exc:
-        raise WatchUnavailable(f"cmux binary vanished: {exc}") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise WatchUnavailable(
-            f"cmux new-split timed out after {PROVISION_TIMEOUT_S}s. {WATCH_TERMINAL_NOTE}"
-        ) from exc
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "").strip()[-800:]
-        raise WatchUnavailable(
-            "cmux could not open a pane for terminal-browser"
-            + (f" — it said: {detail}" if detail else "")
-            + f" {WATCH_TERMINAL_NOTE}"
-        )
-
-    for attempt in range(1, tries + 1):
-        found = _terminal_browser_discovery() or _daemon_db_discovery()
-        if found:
-            found.auto_launched = True
-            found.visibility = "terminal-browser-pane"
-            _remember_instance(found)
-            return found
-        if attempt < tries:
-            time.sleep(delay)
-    raise WatchUnavailable(
-        f"terminal-browser in the cmux pane did not become ready within {int(tries * delay)}s. "
-        f"{WATCH_TERMINAL_NOTE}"
+    _spawn_provisioner(
+        argv,
+        name="cmux",
+        timeout_hint="cmux new-split",
+        failed="cmux could not open a pane for terminal-browser",
     )
+    found = _poll_provisioned(
+        lambda: _terminal_browser_discovery() or _daemon_db_discovery(),
+        tries=tries,
+        delay=delay,
+        failure=f"terminal-browser in the cmux pane did not become ready within {int(tries * delay)}s.",
+    )
+    _remember_instance(found)
+    return found
 
 
 def _remember_instance(found: Discovery) -> None:
@@ -373,28 +376,15 @@ def _provision_terminal_browser(
     binary = resolve_terminal_browser()
     if not binary:
         raise WatchUnavailable(WATCH_INSTALL)
-    try:
-        completed = subprocess.run(
-            [binary, "open", url, "--split", "right", "--no-merge"],
-            env=_provision_env(),
-            capture_output=True,
-            text=True,
-            timeout=PROVISION_TIMEOUT_S,
-        )
-    except FileNotFoundError as exc:
-        raise WatchUnavailable(f"terminal-browser binary vanished: {exc}") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise WatchUnavailable(
-            f"terminal-browser open timed out after {PROVISION_TIMEOUT_S}s. {WATCH_TERMINAL_NOTE}"
-        ) from exc
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or "").strip()[-800:]
-        raise WatchUnavailable(
+    completed = _spawn_provisioner(
+        [binary, "open", url, "--split", "right", "--no-merge"],
+        name="terminal-browser",
+        timeout_hint="terminal-browser open",
+        failed=(
             "terminal-browser could not open a visible pane"
-            + (f" — it said: {detail}" if detail else "")
-            + f" {WATCH_TERMINAL_NOTE} If you run inside herdr, ensure the outer terminal"
-            " (ghostty/kitty/cmux/...) is supported."
-        )
+        ),
+        extra="If you run inside herdr, ensure the outer terminal (ghostty/kitty/cmux/...) is supported.",
+    )
 
     port = _instance_record_port(completed.stdout)
     if port:
@@ -410,35 +400,17 @@ def _provision_terminal_browser(
         except (RuntimeError, urllib.error.URLError, TimeoutError, OSError):
             pass
 
-    for attempt in range(1, tries + 1):
-        found = _terminal_browser_discovery()
-        if found:
-            found.auto_launched = True
-            found.visibility = "terminal-browser-pane"
-            return found
-        if attempt < tries:
-            time.sleep(delay)
-    raise WatchUnavailable(
-        f"terminal-browser pane did not become ready within {int(tries * delay)}s. {WATCH_TERMINAL_NOTE}"
+    return _poll_provisioned(
+        _terminal_browser_discovery,
+        tries=tries,
+        delay=delay,
+        failure=f"terminal-browser pane did not become ready within {int(tries * delay)}s.",
     )
-
-
-def _in_cmux_context(env=None) -> bool:
-    """True when both CMUX_SOCKET_PATH and CMUX_WORKSPACE_ID are set."""
-    env = os.environ if env is None else env
-    return bool(env.get("CMUX_SOCKET_PATH") and env.get("CMUX_WORKSPACE_ID"))
 
 
 def _provision_cmux_split(url: str, *, env=None) -> Discovery:
     """Env-form wrapper around ``_provision_via_cmux`` (one spawner)."""
-    env = os.environ if env is None else env
-    context: dict = {}
-    socket_path = (env.get("CMUX_SOCKET_PATH") or "").strip()
-    if socket_path:
-        context["socket_path"] = socket_path
-    workspace = (env.get("CMUX_WORKSPACE_ID") or "").strip()
-    if workspace:
-        context["workspace"] = workspace
+    context = _instances.cmux_context(env, require_socket=False) or {}
     return _provision_via_cmux(url, context, tries=POST_LAUNCH_TRIES, delay=POST_LAUNCH_DELAY_S)
 
 
@@ -455,7 +427,7 @@ def discover(
     global LAST
     raw = ""
     if background:
-        raw = (explicit or os.environ.get("JEV_CDP_URL") or os.environ.get("BROWSER_CDP_URL") or "").strip()
+        raw = _instances.explicit_cdp_url(explicit)
         if not raw:
             raise WatchUnavailable(
                 "background=true does not launch a hidden browser. "
