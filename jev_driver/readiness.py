@@ -12,6 +12,9 @@ DONE_MIN = 0.6
 # Prefer a false blocked over a false done.
 ZERO_ACTION_DONE_MIN = 0.95
 
+# Two consecutive ticks with no real operation preference stop the run.
+LOW_CONFIDENCE_STRIKES = 2
+
 REASON_WHY = {
     "shell": "Stopped: the page was still only short labels, not a document. Here is the visible text.",
     "weak_done": "Model chose DONE with low confidence. The goal is not confirmed. Use the visible text.",
@@ -90,17 +93,28 @@ def done_probability(decision: dict | None) -> float:
         return 0.0
 
 
-def done_acceptable(decision: dict | None, page: dict | None, *, executed_actions=None) -> bool:
-    """Whether a DONE may end the run (confidence + shell + zero-action floor)."""
-    probability = done_probability(decision)
-    if probability < DONE_MIN:
+def done_floor_ok(done_p: float, shell: bool, executed) -> bool:
+    """The DONE floor: confidence, a real document, and the zero-action bar.
+
+    `executed` is the number of model actions, or None when the question does not
+    apply (a run whose time budget was already spent cannot act anyway).
+    """
+    if done_p < DONE_MIN:
         return False
-    text = (page or {}).get("text") or ""
-    if page_is_shell(text):
+    if shell:
         return False
-    if executed_actions == 0 and probability < ZERO_ACTION_DONE_MIN:
+    if executed == 0 and done_p < ZERO_ACTION_DONE_MIN:
         return False
     return True
+
+
+def done_acceptable(decision: dict | None, page: dict | None, *, executed_actions=None) -> bool:
+    """Whether a DONE may end the run (confidence + shell + zero-action floor)."""
+    return done_floor_ok(
+        done_probability(decision),
+        page_is_shell((page or {}).get("text") or ""),
+        executed_actions,
+    )
 
 
 def degenerate(decision: dict | None) -> bool:
@@ -314,18 +328,12 @@ ACTED_DONE_EVIDENCE_MAX = 0.8
 
 def verdict(ev: Evidence) -> Verdict:
     """Finish/stop decision (DriveAgent owns browser I/O)."""
-    if ev.degenerate_streak >= 2:
+    if ev.degenerate_streak >= LOW_CONFIDENCE_STRIKES:
         return Verdict("stop", "blocked", "low_confidence")
 
     if ev.choice == "DONE":
         executed = None if (ev.model_history == 0 and ev.time_budget_spent) else ev.model_history
-        fake = {
-            "choice": "DONE",
-            "operation_probabilities": {"DONE": ev.done_p},
-            "confidence": ev.done_p,
-        }
-        page = {"text": "" if ev.shell else "A real paragraph of visible text that is not only short labels."}
-        floor_ok = done_acceptable(fake, page, executed_actions=executed)
+        floor_ok = done_floor_ok(ev.done_p, ev.shell, executed)
         mid_band = (
             isinstance(executed, int)
             and executed > 0

@@ -237,7 +237,7 @@ def test_the_rescue_converts_to_done_with_its_own_stop_reason(monkeypatch):
     result says the model blocked and the driver overrode it."""
     monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
     agent = _blocked_agent()
-    snap = agent._look_further()
+    snap = agent._finish_gate()
     assert snap["status"] == "done"
     assert agent.state["stop_reason"] == "end_state_reached"
 
@@ -247,7 +247,7 @@ def test_the_rescue_explains_itself_in_the_agents_words(monkeypatch):
     must be able to say the model blocked and why the driver disagreed."""
     monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
     agent = _blocked_agent()
-    agent._look_further()
+    agent._finish_gate()
     why = REASON_WHY[agent.state["stop_reason"]]
     assert "BLOCKED" in why
     assert "end state" in why
@@ -257,16 +257,16 @@ def test_the_rescue_consumes_the_decision_it_overrode():
     """Leaving a BLOCKED in state after reporting done would let the next reader
     see a blocked choice under a done status."""
     agent = _blocked_agent()
-    agent._look_further()
+    agent._finish_gate()
     assert agent.state["decision"] is None
 
 
-@pytest.mark.parametrize("choice", ["DONE", "CLICK", None])
-def test_look_further_ignores_a_decision_that_is_not_blocked(choice):
-    """Recovery hangs off the BLOCKED path only."""
+@pytest.mark.parametrize("choice", ["CLICK", "TYPE_TEXT", None])
+def test_finish_gate_ignores_an_operation_decision(choice):
+    """Recovery hangs off the BLOCKED path; DONE has its own gate."""
     agent = _blocked_agent()
     agent.state["decision"] = {"choice": choice, "operation": choice}
-    assert agent._look_further() is None
+    assert agent._finish_gate() is None
     assert agent.state["status"] == "predicted"
 
 
@@ -274,7 +274,7 @@ def test_a_blocked_the_guard_declines_is_left_exactly_as_it_was():
     """noop must not touch status, reason, or the decision."""
     agent = _blocked_agent(history=[])
     before = dict(agent.state)
-    assert agent._look_further() is None
+    assert agent._finish_gate() is None
     assert agent.state["status"] == before["status"]
     assert agent.state.get("stop_reason") == before.get("stop_reason")
     assert agent.state["decision"] == before["decision"]
@@ -290,7 +290,7 @@ def test_look_further_consults_the_guard_once_its_scroll_budget_is_spent(monkeyp
     monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
     agent = _blocked_agent()
     agent.state["browser"] = None  # no browser => _look_further would otherwise give up
-    snap = agent._look_further()
+    snap = agent._finish_gate()
     assert snap["status"] == "done"
     assert agent.state["stop_reason"] == "end_state_reached"
 
@@ -319,7 +319,7 @@ def test_look_further_scrolls_before_the_guard_is_consulted():
     browser = _ScrollingBrowser(IANA_PAGE)
     agent.state["browser"] = browser
     agent.state["page"] = {**IANA_PAGE, "actions": [{"id": "scroll_down", "kind": "scroll"}], "scroll": {"y": 0}}
-    agent._look_further()
+    agent._finish_gate()
     assert browser.scrolled == 1
     assert agent.state["status"] == "ready"
     assert agent.state.get("stop_reason") != "end_state_reached"
@@ -344,7 +344,7 @@ def test_look_further_waits_on_a_short_page_that_has_no_scroll_down(monkeypatch)
     agent._looked = 0
     agent.state["browser"] = Hydrating()
     agent.state["page"] = {"url": IANA_URL, "title": "", "text": "Loading", "actions": []}
-    snap = agent._look_further()
+    snap = agent._finish_gate()
     assert snap["status"] == "ready"
     assert agent._looked == 1
     assert agent.state["decision"] is None
@@ -390,7 +390,7 @@ def test_a_blocked_records_how_many_targets_were_on_offer(monkeypatch):
 
 
 def test_a_blocked_records_where_the_run_ended_up_and_whether_it_navigated(monkeypatch):
-    """`moved_on` is the precondition of the `_reject_weak_done` bypass, so it is
+    """`moved_on` is the precondition of the `_finish_gate` bypass, so it is
     what says whether DONE could have been accepted at all on this page."""
     agent = _blocked_agent()
     record = _capture_blocked_log(monkeypatch, agent)[0]
@@ -425,7 +425,7 @@ def test_a_decision_that_was_not_blocked_logs_no_blocked_record(monkeypatch):
 # The same bar on the DONE path: the navigation bypass
 # --------------------------------------------------------------------------
 #
-# `_reject_weak_done` lets a DONE below `DONE_MIN` end a run when the run navigated
+# `_finish_gate` lets a DONE below `DONE_MIN` end a run when the run navigated
 # somewhere. It used to ask only whether the URL differed from where the run started,
 # which is a comparison of two strings and not a claim about the goal. M7 DONE'd at
 # 0.56 on a Polymarket event page with one click and no scroll and was accepted
@@ -505,7 +505,7 @@ def test_the_frozen_s1a_navigation_still_rescues_a_sub_threshold_done(monkeypatc
         done_p=0.56,
     )
 
-    assert agent._reject_weak_done() is None
+    assert agent._finish_gate() is None
     assert agent.state["decision"]["choice"] == "DONE"
 
 
@@ -522,7 +522,7 @@ def test_the_frozen_m7_navigation_no_longer_rescues_a_sub_threshold_done(monkeyp
         done_p=0.56,
     )
 
-    snap = agent._reject_weak_done()
+    snap = agent._finish_gate()
 
     assert snap is not None
     assert agent.state["decision"] is None
@@ -541,14 +541,14 @@ def test_a_second_frozen_m7_style_done_blocks_instead_of_rescuing(monkeypatch):
         start_url=M7_START,
         done_p=0.56,
     )
-    agent._reject_weak_done()
+    agent._finish_gate()
     agent.state["decision"] = {
         "choice": "DONE",
         "operation": "DONE",
         "operation_probabilities": {"DONE": 0.56, "CLICK": 0.44},
     }
 
-    snap = agent._reject_weak_done()
+    snap = agent._finish_gate()
 
     assert snap["stop_reason"] == "weak_done"
     assert snap["status"] == "blocked"
@@ -574,7 +574,7 @@ def test_acting_on_the_wrong_page_does_not_rescue_a_sub_threshold_done(monkeypat
     )
 
     assert len(agent.state["history"]) >= len(goal_steps("Open the Solana explorer account page for wallet v1.")[0])
-    assert agent._reject_weak_done() is not None
+    assert agent._finish_gate() is not None
     assert agent.state["decision"] is None
 
 
@@ -596,7 +596,7 @@ def test_the_goal_words_on_the_page_are_not_enough_when_fewer_steps_were_perform
         start_url=M7_START,
         done_p=0.56,
     )
-    assert refused._reject_weak_done() is not None
+    assert refused._finish_gate() is not None
     assert refused.state["decision"] is None
 
     earned = _done_agent(
@@ -606,7 +606,7 @@ def test_the_goal_words_on_the_page_are_not_enough_when_fewer_steps_were_perform
         start_url=M7_START,
         done_p=0.56,
     )
-    assert earned._reject_weak_done() is None
+    assert earned._finish_gate() is None
     assert earned.state["decision"]["choice"] == "DONE"
 
 
@@ -625,7 +625,7 @@ def test_the_bypass_still_requires_the_run_to_have_actually_navigated(monkeypatc
     )
 
     assert agent._moved_on(agent.state["page"]) is False
-    assert agent._reject_weak_done() is not None
+    assert agent._finish_gate() is not None
     assert agent.state["decision"] is None
 
 
@@ -642,5 +642,5 @@ def test_the_bypass_still_needs_done_on_top_not_merely_a_done_chosen(monkeypatch
         top="CLICK",
     )
 
-    assert agent._reject_weak_done() is not None
+    assert agent._finish_gate() is not None
     assert agent.state["decision"] is None

@@ -346,7 +346,7 @@ class DriveAgent:
         if name == "act":
             if self._time_budget_spent() and _performs_input(self.state.get("decision")):
                 return self._stop_time_budget()
-            rejected = self._stop_low_confidence() or self._reject_weak_done() or self._look_further()
+            rejected = self._finish_gate()
             if rejected is not None:
                 self._paint_hud()
                 return rejected
@@ -693,8 +693,6 @@ class DriveAgent:
         )
         return True
 
-    LOW_CONFIDENCE_STRIKES = 2
-
     def _evidence(self) -> Evidence:
         """Snapshot the facts verdict() needs for this act-tick."""
         state = self.state
@@ -725,16 +723,27 @@ class DriveAgent:
             goal_evidenced=goal_evidenced(page, goal=goal, history=history),
         )
 
+    def _finish_gate(self):
+        """The tick's one finish/stop decision: one Evidence, one verdict, one dispatch.
+
+        Policy lives in `readiness.verdict()`; this method only performs the side
+        effects a verdict names. The degenerate streak advances first because it is
+        itself a verdict input.
+        """
+        decision = self.state.get("decision") or {}
+        self._degenerate_streak = getattr(self, "_degenerate_streak", 0) + 1 if degenerate(decision) else 0
+        ev = self._evidence()
+        judgment = verdict(ev)
+        if judgment.kind == "stop" and judgment.stop_reason == "low_confidence":
+            return self._stop_low_confidence()
+        if ev.choice == "DONE":
+            return self._done_gate(ev, judgment)
+        if ev.choice == "BLOCKED":
+            return self._blocked_gate(ev, judgment)
+        return None
+
     def _stop_low_confidence(self):
         """Stop on the second consecutive degenerate tick. Decision discarded, never executed."""
-        if not degenerate(self.state.get("decision")):
-            self._degenerate_streak = 0
-            return None
-        self._degenerate_streak = getattr(self, "_degenerate_streak", 0) + 1
-        if verdict(self._evidence()).kind != "stop":
-            return None
-        if getattr(self, "_degenerate_streak", 0) < self.LOW_CONFIDENCE_STRIKES:
-            return None
         state = self.state
         state["decision"] = None
         state["status"] = "blocked"
@@ -790,15 +799,10 @@ class DriveAgent:
         )
         return True
 
-    def _reject_weak_done(self):
-        """Do not finish on a weak DONE, zero-action DONE, or label-only page."""
+    def _done_gate(self, ev, judgment):
+        """Perform what a DONE verdict asks: finish, reject, or stop after two."""
         state = self.state
-        decision = state.get("decision")
         page = state.get("page") or {}
-        if not decision or decision.get("choice") != "DONE":
-            return None
-        ev = self._evidence()
-        judgment = verdict(ev)
         if judgment.kind == "allow":
             return None
         state["decision"] = None
@@ -806,7 +810,7 @@ class DriveAgent:
             {
                 "event": "reject_done",
                 "goal": state.get("goal"),
-                "why": f"DONE p={done_probability(decision):.2f} was not accepted",
+                "why": f"DONE p={ev.done_p:.2f} was not accepted",
                 "url": page.get("url"),
             }
         )
@@ -857,13 +861,10 @@ class DriveAgent:
         )
         return self.snapshot()
 
-    def _look_further(self):
-        """BLOCKED recovery: wait, scroll, or rescue — policy is entirely in verdict()."""
+    def _blocked_gate(self, ev, judgment):
+        """BLOCKED: rescue to done, wait for the page, or scroll to look."""
         state = self.state
         decision = state.get("decision") or {}
-        if decision.get("choice") != "BLOCKED":
-            return None
-        judgment = verdict(self._evidence())
         if judgment.kind == "rescue_done":
             return self._apply_rescue(state.get("page") or {})
         if judgment.kind == "look_wait":

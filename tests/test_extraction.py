@@ -327,7 +327,7 @@ def test_weak_done_on_shell_waits_for_posts(monkeypatch):
         "decisions": [],
         "goal": "see posts",
     }
-    snap = agent._reject_weak_done()
+    snap = agent._finish_gate()
     assert snap["status"] == "ready"
     assert agent.state["decision"] is None
     assert "decision layer" in snap["page"]["text"]
@@ -353,7 +353,7 @@ def test_second_weak_done_is_not_success(monkeypatch):
         "decisions": [],
         "goal": "find posts",
     }
-    snap = agent._reject_weak_done()
+    snap = agent._finish_gate()
     assert snap["status"] == "blocked"
     assert snap["stop_reason"] == "weak_done"
     rec = tick_record(snap)
@@ -628,7 +628,7 @@ def test_top_done_is_refused_when_the_run_navigated_somewhere_unrelated(monkeypa
     decision = {"choice": "DONE", "operation_probabilities": {"DONE": 0.36, "CLICK": 0.29, "WAIT": 0.26}}
     agent.state["decision"] = decision
 
-    snap = agent._reject_weak_done()
+    snap = agent._finish_gate()
 
     assert snap is not None
     assert agent.state["decision"] is None
