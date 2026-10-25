@@ -12,13 +12,16 @@ window.__jevHudPaint = function (payload) {
   const pct = (n) => (n == null || isNaN(Number(n)) ? "" : Math.round(Number(n) * 100) + "%");
   const ICON = {
     CLICK: "↖", TYPE_TEXT: "✎", SELECT: "☰", PRESS_ENTER: "⏎", SCROLL_DOWN: "↓", SCROLL_UP: "↑",
-    WAIT: "…", DONE: "✓", BLOCKED: "■", click: "↖", fill: "✎", select: "☰", enter: "⏎", scroll: "↕", wait: "…",
+    WAIT: "…", DONE: "✓", BLOCKED: "■", READ: "▤", click: "↖", fill: "✎", select: "☰", enter: "⏎",
+    scroll: "↕", wait: "…", read: "▤",
   };
   const status = payload.status || "ready";
   const tone = status === "done" ? "#4ade80" : status === "blocked" ? "#fbbf24" : "#60a5fa";
-  // Only the drive loop paints; every read restores this panel from sessionStorage.
-  // The age is therefore the honest "as of" stamp: a live run resets it each tick,
-  // a restored panel keeps counting so it cannot pass for the current page.
+  // Two things paint: the drive loop (a decision per tick) and a read (no decision,
+  // just work). A read paints its own status so it never reads as a stalled drive,
+  // and every read re-installs this panel from sessionStorage — hence the age. A
+  // live paint resets the age each time; a restored one keeps counting, so it
+  // cannot pass for the current page.
   const ageText = (p) => {
     const stamp = Date.parse(p.painted_at || "");
     if (isNaN(stamp)) return p.restored ? "restored" : "";
@@ -135,10 +138,11 @@ window.__jevHudPaint = function (payload) {
         );
       })
       .join("");
-    const nextRow =
-      status === "done" || status === "blocked"
-        ? `<div class="jstep now"><span></span><span style="color:${tone}">${status === "done" ? "✓" : "■"}</span><span>${esc(status)}</span><span></span></div>`
-        : payload.operation
+    const settled = ["done", "blocked", "read", "reading"].includes(status);
+    const settledMark = status === "done" ? "✓" : status === "blocked" ? "■" : "▤";
+    const nextRow = settled
+      ? `<div class="jstep now"><span></span><span style="color:${tone}">${settledMark}</span><span>${esc(status)}</span><span></span></div>`
+      : payload.operation
           ? `<div class="jstep now"><span class="jmut">${esc(stepCount + 1)}</span><span>${ICON[payload.operation] || "•"}</span>` +
             `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(payload.target_label || payload.operation)}</span>` +
             `<span class="jmut">next</span></div>`

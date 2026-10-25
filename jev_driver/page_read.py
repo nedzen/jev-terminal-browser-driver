@@ -39,6 +39,47 @@ def clamp_scrolls(value) -> int:
     return max(0, min(scrolls, MAX_SCROLLS))
 
 
+READ_HUD_WHY = "A read makes no decision: this panel reports the page a read touched, not a choice."
+
+
+def read_hud_payload(
+    *, url: str = "", script: str | None, scrolls: int, status: str = "reading", detail: str | None = None,
+    reason: str | None = None,
+) -> dict:
+    """Overlay payload for one read: the page it touched, never a decision.
+
+    The panel used to freeze on the last drive while reads ran behind it. A read is
+    still not a decision, so the decision fields stay empty and `why` says so — but
+    the panel moves, which is what a human watching it needs.
+    """
+    what = "script" if script else "outline"
+    n = clamp_scrolls(scrolls)
+    work = f"{what}, {n} scroll{'s' if n != 1 else ''}" if n else what
+    return {
+        "goal": f"Read the page ({work})",
+        "status": status,
+        "reason": reason or "",
+        "operation": "READ",
+        "confidence": None,
+        "why": READ_HUD_WHY,
+        "steps": [{"n": 1, "op": "read", "label": (url or what)[:60], "changed": None, "text": detail}],
+        "url": (url or "")[:180],
+        "step": 1,
+    }
+
+
+def read_hud_detail(result: dict) -> str | None:
+    """One short line about what the read returned, for the panel's step row."""
+    if not isinstance(result, dict):
+        return None
+    if result.get("error"):
+        return str(result["error"])[:40]
+    outline = result.get("outline")
+    if isinstance(outline, list):
+        return f"{len(outline)} rows"
+    return "value returned" if result.get("success") else None
+
+
 def read_expression(script: str | None, scrolls: int, *, as_expression: bool = False) -> str:
     """Page read expression: scroll, then outline or caller script."""
     n = clamp_scrolls(scrolls)
@@ -75,7 +116,43 @@ def evaluate_async(browser, expression: str):
     return response.get("result", {}).get("value")
 
 
+def _is_empty_read(result: dict) -> bool:
+    """True when a successful read came back with nothing in it.
+
+    Deliberately not applied to errors: a broken script is an answer, and retrying
+    it would turn a real fault into a slow one.
+    """
+    if not result.get("success"):
+        return False
+    if "outline" in result:
+        return not result.get("outline")
+    data = result.get("data")
+    if data is None or data == "":
+        return True
+    if isinstance(data, (dict, list)):
+        if not data:
+            return True
+        if isinstance(data, dict):
+            return not any(value not in (None, "", [], {}, 0, False) for value in data.values())
+    return False
+
+
 def read_page(browser, script: str | None, scrolls: int) -> dict:
+    result = _read_once(browser, script, scrolls)
+    if _is_empty_read(result):
+        # A client-side route change (a click, not a navigation) can leave the app
+        # mid-render, so the first pass samples the shell. Let the page settle and
+        # look once more; one retry only, and only when the page said nothing.
+        settle = getattr(browser, "_settle", None)
+        if callable(settle):
+            settle()
+            retried = _read_once(browser, script, scrolls)
+            if not _is_empty_read(retried):
+                return retried
+    return result
+
+
+def _read_once(browser, script: str | None, scrolls: int) -> dict:
     if (script or "").strip():
         value = evaluate_async(browser, read_expression(script, scrolls, as_expression=True))
         if isinstance(value, dict) and str(value.get("error") or "").startswith("SyntaxError"):

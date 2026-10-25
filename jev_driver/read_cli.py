@@ -12,7 +12,7 @@ from .browser import Browser, _log_continuity, find_continuable_page, set_lease
 from .cdp import connect
 from .cli import DEFAULT_LAUNCH, choose_lease, no_page_error
 from .discover import WatchUnavailable, discover
-from .page_read import read_page
+from .page_read import read_hud_detail, read_hud_payload, read_page
 from .runlog import write_event
 
 
@@ -57,14 +57,38 @@ def main(argv=None) -> int:
         print(json.dumps({"success": False, "status": "blocked", "error": missing}), flush=True)
         return 1
     set_lease(tab=plan["tab"], target_id=plan["target_id"], navigate=plan["navigate"])
+    browser = None
     try:
         browser = Browser(plan["agent_url"])
         browser.debug = args.debug
         browser.restore_hud()
+        # Paint before and after: a slow read must show as work in progress, and
+        # the panel must end up describing the page this read actually touched.
+        browser.paint_hud(
+            read_hud_payload(url=args.url or "", script=args.script, scrolls=args.scrolls)
+        )
         result = read_page(browser, args.script, args.scrolls)
-        browser.restore_hud()
+        browser.paint_hud(
+            read_hud_payload(
+                url=result.get("url") or args.url or "",
+                script=args.script,
+                scrolls=args.scrolls,
+                status="read",
+                detail=read_hud_detail(result),
+            )
+        )
     except (ValueError, RuntimeError, TimeoutError) as exc:
         result = {"success": False, "status": "blocked", "error": str(exc)}
+        if browser is not None:
+            browser.paint_hud(
+                read_hud_payload(
+                    url=args.url or "",
+                    script=args.script,
+                    scrolls=args.scrolls,
+                    status="blocked",
+                    reason=str(exc),
+                )
+            )
     visibility = "background" if args.background else "terminal-browser-pane"
     result["browser"] = {"source": found.source, "visibility": visibility}
     if plan.get("continuity"):

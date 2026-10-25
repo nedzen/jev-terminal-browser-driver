@@ -22,6 +22,14 @@ All notable user-facing changes, newest first. Version numbers follow
   of the checkout-only `driver_home` and `python_env` checks.
 - The server version comes from distribution metadata instead of a hard-coded
   string.
+- **A read lands on a rendered page.** `read` fired as soon as `Page.navigate`
+  returned, so on x.com it sampled the app shell: zero articles, zero trends, no
+  error. Navigation now waits for the page to stop changing (bounded, 8s cap), and
+  a read that comes back empty settles and looks once more.
+- **A read paints the overlay.** The panel only ever moved during a drive, so it
+  sat frozen on the last decision while reads ran behind it — honest, with the age
+  stamp, but useless as a monitor. Reads now publish a `READ` state with the page
+  they touched, and the panel is expanded by default instead of starting collapsed.
 - **The debug overlay says how old it is.** Only the drive loop paints it, and
   every later read re-installs it from `sessionStorage`, so the panel used to sit
   on an old decision looking current. It now stamps `painted_at` on each paint,

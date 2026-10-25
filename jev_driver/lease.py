@@ -117,11 +117,16 @@ def _write_last_page(record: dict) -> None:
 
 
 def hud_open() -> bool:
-    """Whether the user left the debug panel expanded. Survives navigation and new runs."""
+    """Whether the debug panel is expanded. Visible by default, whenever it paints.
+
+    The panel is a thing a human asked to watch, so an absent state file means
+    expanded — a fresh machine used to draw a collapsed sliver nobody could read.
+    Only an explicit collapse is remembered, and it survives navigation and runs.
+    """
     try:
-        return json.loads(HUD_STATE_PATH.read_text()).get("open") is True
+        return json.loads(HUD_STATE_PATH.read_text()).get("open") is not False
     except (OSError, ValueError, AttributeError):
-        return False
+        return True
 
 
 def save_hud_open(opened: bool) -> None:

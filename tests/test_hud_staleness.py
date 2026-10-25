@@ -1,47 +1,56 @@
-"""The overlay must not let a restored panel pass for a live one.
+"""The overlay must not lie about what it is showing, and must move when work happens.
 
-Reads are paint-free by design: only the drive loop paints. Every later read
-re-installs the panel from sessionStorage, so the panel is a snapshot of the last
-drive and never updates again. That is correct, but it used to look current forever.
-The panel now carries the paint time and says when it came back from storage.
+Two rules, both learned from a session where the panel sat frozen on an old drive
+while a hundred reads ran behind it:
+
+  - a paint carries its own time, so a panel restored from storage can say how old
+    it is instead of passing for the current page;
+  - a read paints too. It makes no decision, so it reports the page it touched and
+    says so, rather than freezing on the last drive.
 """
 
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
+from jev_driver import read_cli
 from jev_driver.browser import Browser
-from jev_driver.drive_agent import DriveAgent
 
-STATE = {
-    "goal": "Open the widget panel",
-    "status": "done",
-    "page": {"url": "https://example.test/widget", "fingerprint": "same", "actions": []},
-    "decision": {"operation": "DONE", "confidence": 0.9, "operation_probabilities": {"DONE": 0.9}},
-    "decisions": [],
-    "history": [],
-}
+PAINT_PREFIX = "window.__jevHudPaint("
 
 
-def test_the_payload_stamps_when_it_was_painted():
-    """A payload without a paint time cannot be aged, so the panel cannot show it."""
-    agent = DriveAgent.__new__(DriveAgent)
-    agent.state = STATE
-
-    stamp = agent._hud_payload()["painted_at"]
-    painted = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-
-    assert painted.tzinfo is not None
-    assert timedelta(0) <= datetime.now(timezone.utc) - painted < timedelta(minutes=1)
-
-
-def test_restoring_the_panel_asks_the_page_to_mark_it_restored():
-    """Restore is the tell: without the flag the page cannot label a stale panel."""
+def _browser_with_recorder():
     browser = Browser.__new__(Browser)
     browser.debug = True
     browser.session = "session"
     evaluated = []
     browser._install_hud = lambda: None
     browser._hud_eval = lambda expression: evaluated.append(expression)
+    return browser, evaluated
+
+
+def _stamped(expression):
+    """The payload JSON inside a paint expression."""
+    assert expression.startswith(PAINT_PREFIX)
+    assert expression.endswith(");")
+    return json.loads(expression[len(PAINT_PREFIX) : -2])
+
+
+def test_every_paint_carries_its_own_time():
+    """Without a stamp the panel cannot age itself, and a stale one looks live."""
+    browser, evaluated = _browser_with_recorder()
+
+    browser.paint_hud({"goal": "Open the panel", "status": "done"})
+
+    painted = datetime.fromisoformat(_stamped(evaluated[-1])["painted_at"].replace("Z", "+00:00"))
+    assert painted.tzinfo is not None
+    assert timedelta(0) <= datetime.now(timezone.utc) - painted < timedelta(minutes=1)
+
+
+def test_restoring_the_panel_asks_the_page_to_mark_it_restored():
+    """Restore is the tell: without the flag the page cannot label a stale panel."""
+    browser, evaluated = _browser_with_recorder()
 
     browser.restore_hud()
 
@@ -56,3 +65,62 @@ def test_the_page_script_ages_the_paint_and_flags_a_restore():
     assert "data-jev-hud-age" in src
     assert "restored" in src
     assert "setInterval" in src
+
+
+def _read_cli_fakes(monkeypatch, painted, *, result=None, raises=None):
+    """Drive read_cli.main() with the browser replaced, so paints are observable."""
+
+    class PanelBrowser:
+        def __init__(self, url):
+            self.url = url
+            self.debug = False
+
+        def restore_hud(self):
+            painted.append({"restored": True})
+
+        def paint_hud(self, payload):
+            painted.append(payload)
+
+    def fake_read_page(browser, script, scrolls):
+        if raises is not None:
+            raise raises
+        return dict(result)
+
+    monkeypatch.setattr(read_cli, "discover", lambda **kw: SimpleNamespace(ws_url="ws://fake", source="fake"))
+    monkeypatch.setattr(read_cli, "connect", lambda ws_url: None)
+    monkeypatch.setattr(read_cli, "find_continuable_page", lambda: (None, None))
+    monkeypatch.setattr(read_cli, "Browser", PanelBrowser)
+    monkeypatch.setattr(read_cli, "read_page", fake_read_page)
+
+
+def test_a_read_paints_the_page_it_touched_before_and_after(monkeypatch):
+    """A read is not a decision, but it is work: the panel has to show it."""
+    painted = []
+    _read_cli_fakes(
+        monkeypatch,
+        painted,
+        result={"success": True, "url": "https://example.test/profile", "outline": [{"text": "a"}]},
+    )
+
+    assert read_cli.main(["--url", "https://example.test/profile", "--scrolls", "2", "--debug"]) == 0
+
+    states = [p for p in painted if "status" in p]
+    assert [p["status"] for p in states] == ["reading", "read"]
+    assert painted[0] == {"restored": True}  # the old panel is re-shown first
+    assert states[-1]["url"] == "https://example.test/profile"
+    assert states[-1]["operation"] == "READ"
+    assert states[-1]["confidence"] is None, "a read invented a confidence"
+    assert "no decision" in states[-1]["why"]
+    assert states[0]["url"] == "https://example.test/profile"
+
+
+def test_a_failed_read_paints_blocked_with_the_reason(monkeypatch):
+    """The panel must not keep showing the last good read when this one blew up."""
+    painted = []
+    _read_cli_fakes(monkeypatch, painted, raises=RuntimeError("stale document"))
+
+    assert read_cli.main(["--url", "https://example.test/profile", "--debug"]) == 1
+
+    states = [p for p in painted if "status" in p]
+    assert [p["status"] for p in states] == ["reading", "blocked"]
+    assert "stale document" in states[-1]["reason"]

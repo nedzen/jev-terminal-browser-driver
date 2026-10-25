@@ -12,6 +12,7 @@ state (`LAST_CONTINUITY`, `LAST_PAGE_PATH`, `HUD_STATE_PATH`).
 
 import json
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import lease
@@ -61,6 +62,7 @@ __all__ = [
     "StalePage",
     "READ_STATE",
     "HUD_JS",
+    "SETTLE_JS",
     "MARKER",
     "LEASE",
     "LAST_PAGE_KEYS",
@@ -106,6 +108,27 @@ __all__ = [
 READ_STATE = Path(__file__).with_name("snapshot.js").read_text()
 HUD_JS = Path(__file__).with_name("hud.js").read_text()
 MARKER = f"(() => {{ const state={READ_STATE}; return state?.marker ?? null; }})()"
+
+# An SPA paints a shell and hydrates later, so `readyState: complete` is not proof
+# the app rendered. Measured on x.com/explore: body text goes 71 -> 85 -> 128 -> 871
+# -> 1181 over ~2s and then stops, while a read fired at `complete` sees 71 and
+# returns zero articles with no error at all. Wait for the text to stop moving:
+# bounded, and it needs some text before calling the page settled.
+SETTLE_JS = """(async () => {
+  // jev-settle
+  const MIN_DWELL = 1200, QUIET = 700, CAP = 8000, STEP = 100;
+  const started = performance.now();
+  let last = -1;
+  let lastChange = started;
+  while (performance.now() - started < CAP) {
+    const len = document.body ? document.body.innerText.length : 0;
+    if (len !== last) { last = len; lastChange = performance.now(); }
+    const now = performance.now();
+    if (len > 0 && now - started >= MIN_DWELL && now - lastChange >= QUIET) break;
+    await new Promise((resolve) => setTimeout(resolve, STEP));
+  }
+  return Math.round(performance.now() - started);
+})()"""
 
 
 class StalePage(ValueError):
@@ -210,7 +233,11 @@ class Browser:
             return
 
     def _navigate(self, url, timeout=15):
-        """Page.navigate returns before the old document is gone. Wait for the new one."""
+        """Page.navigate returns before the old document is gone. Wait for the new one.
+
+        Then let it settle: `readyState: complete` says the document exists, not that
+        the app rendered, so a read fired on that signal samples the shell.
+        """
         try:
             before, href = self.evaluate("[performance.timeOrigin, location.href]")
         except (RuntimeError, StalePage, TypeError, ValueError):
@@ -222,10 +249,22 @@ class Browser:
         while before is not None and time.monotonic() < deadline:
             try:
                 if self.evaluate("performance.timeOrigin") != before:
-                    return
+                    break
             except (RuntimeError, StalePage):
                 pass
             time.sleep(0.05)
+        self._settle()
+
+    def _settle(self):
+        """Bounded wait for the page to stop rendering. Never raises.
+
+        A document that changes or closes under the wait is normal, not a failure:
+        the point is to have looked, not to insist the page cooperated.
+        """
+        try:
+            self.call("Runtime.evaluate", expression=SETTLE_JS, returnByValue=True, awaitPromise=True)
+        except (RuntimeError, StalePage):
+            pass
 
     def _keep_hud_toggle(self):
         """The user may have toggled the panel since the last paint. Save it before the document goes away."""
@@ -246,10 +285,22 @@ class Browser:
             save_hud_open(opened)
 
     def paint_hud(self, payload):
+        """Draw the panel. The stamp lives here, not in each caller's payload.
+
+        The panel outlives the paint: every later read re-installs it from
+        sessionStorage, so it has to carry its own time to be able to say how old
+        it is. One stamping site means a read, a drive and any future painter all
+        age correctly instead of each remembering to.
+        """
         if not getattr(self, "debug", False) or not self.session:
             return
         self._install_hud()
-        self._hud_eval("window.__jevHudPaint(" + json.dumps({**payload, "open": hud_open()}) + ");")
+        stamped = {
+            **payload,
+            "open": hud_open(),
+            "painted_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        }
+        self._hud_eval("window.__jevHudPaint(" + json.dumps(stamped) + ");")
 
     def restore_hud(self):
         """Show the last saved panel without a new decision.

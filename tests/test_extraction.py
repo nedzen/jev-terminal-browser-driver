@@ -590,9 +590,14 @@ def test_menu_that_opened_is_not_a_toggle_undo(monkeypatch):
     assert agent._would_undo({**menu, "expanded": "true"}, page) is False
 
 
-def test_panel_open_state_is_remembered():
+def test_panel_is_expanded_until_a_human_collapses_it():
+    """The panel is a thing a human asked to watch: it starts open, and only an
+    explicit collapse is remembered. A missing state file used to mean collapsed,
+    so a fresh machine drew a panel nobody could read."""
     from jev_driver import browser
 
+    assert browser.hud_open() is True, "no saved state must default to visible"
+    browser.save_hud_open(False)
     assert browser.hud_open() is False
     browser.save_hud_open(True)
     assert browser.hud_open() is True

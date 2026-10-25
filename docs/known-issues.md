@@ -12,7 +12,7 @@ only rules that still affect the product or how you test it.
 | P3 | Stale pane titles mislead operators | Cosmetic / open |
 | P4 | CLI `--split-dir=right` fails; correct is `--split right` | Open ergonomics |
 | P5 | Enter-submit form-field half declined (searchbox shipped). Do not revive silently | Declined |
-| P6 | Debug overlay repaints only during a drive; reads restore the last drive's snapshot. A stale panel looks live unless it is labelled. | Mitigated — `painted_at` stamp + `restored` label |
+| P6 | Debug overlay repainted only during a drive; reads restored the last drive's snapshot. | Fixed — reads paint a `READ` state; age stamp and `restored` label stay |
 | S1 | Large BLOCKED-unjustified cluster (GitHub search/trending, Kalshi, Polymarket, …) | Open sev-2 |
 | S2 | FALSE-DONE exhibits; gates #23/#26 + mid-band evidence shipped — next window must add **zero** new sev-1 | Watch |
 | S3 | X-cluster: no code lever (enumeration + budget-outs) → re-scope or defer | Open |
