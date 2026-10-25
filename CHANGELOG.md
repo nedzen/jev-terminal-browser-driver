@@ -42,9 +42,31 @@ All notable user-facing changes, newest first. Version numbers follow
   on an old decision looking current. It now stamps `painted_at` on each paint,
   ages that stamp in the header (refreshing while it sits there), and marks a
   panel that came back from storage as `restored · 12m ago`.
+- **The overlay no longer vetoes the click it floats over.** Its panel sits over
+  the page's bottom-right corner; a target there was hit-tested as covered, so
+  "scroll to reveal, then click" could not complete, and the panel was a real
+  input target for the human too. The probe and the executor now hit-test through
+  the driver's own layer (`topAt`) and take it out of the hit test while input is
+  dispatched; only the panel's header takes pointer input, so page content under
+  the panel is clickable. The panel body loses text selection and its own
+  scrollbar with that.
+- **A read that lands on nothing pays for one settle, not three.** A bodyless 404
+  or a PDF viewer never renders text, so the settle could only burn its 10s cap
+  and return the same nothing, twice. A read now asks whether the page is still
+  changing before looking again.
 
 ### Fixed
 
+- **A navigation that fails to load is an error, not an empty page.** A dead host
+  landed the tab on `chrome-error://chromewebdata/`, which read as
+  `success: true`, `error: null` after 30s of settles. `Page.navigate`'s
+  `errorText` is now reported as the read's error, and a drive that cannot open
+  its tab answers blocked JSON instead of a traceback.
+- **A JSON response page is a document, not a shell.** httpbin's form response is
+  one JSON value whose lines are short fragments, which `page_is_shell` called an
+  unrendered page: the form was submitted correctly and the run ended blocked. A
+  body that parses as one JSON value (or reads as one after the 6k text cap cut
+  it) now counts as a document.
 - A wheel built from a working tree no longer packages `plugin/.crush` agent
   state, `.cursor`, tests, docs, or the live harness.
 

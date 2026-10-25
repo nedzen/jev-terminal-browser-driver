@@ -13,6 +13,9 @@ only rules that still affect the product or how you test it.
 | P4 | CLI `--split-dir=right` fails; correct is `--split right` | Open ergonomics |
 | P5 | Enter-submit form-field half declined (searchbox shipped). Do not revive silently | Declined |
 | P6 | Debug overlay repainted only during a drive; reads restored the last drive's snapshot. | Fixed — reads paint a `READ` state; age stamp and `restored` label stay |
+| P7 | Debug overlay's panel covered page controls: hit-test read "covered", click never sent, and a human could not click a page control under it either. | Fixed — `topAt` hit-tests through `[data-jev-hud]`, the executor clears the overlay for input, panel body is click-through; probe test + executor test |
+| P8 | A read of a document that never renders text still costs one full settle (~10s) and still returns `success: true` with nothing in it. | Open — surface proposal: an `empty` field; see `docs/diagnostics-2026-10-25.md` F7 |
+| P9 | `drive` "open the first story" on Hacker News reaches the story and the model says BLOCKED; the end-state rescue cannot evidence the goal's source site ("Hacker News"). | Open — needs a goal-evidence design call, not a drive-by edit (F6) |
 | S1 | Large BLOCKED-unjustified cluster (GitHub search/trending, Kalshi, Polymarket, …) | Open sev-2 |
 | S2 | FALSE-DONE exhibits; gates #23/#26 + mid-band evidence shipped — next window must add **zero** new sev-1 | Watch |
 | S3 | X-cluster: no code lever (enumeration + budget-outs) → re-scope or defer | Open |
@@ -39,6 +42,13 @@ only rules that still affect the product or how you test it.
    `test_watch` and `test_lifecycle` fail (discovery reuses the live browser
    instead of spawning), and the failures look like regressions. Run
    `terminal-browser shutdown` before `uv run pytest`, or check this first.
+10. **The overlay is the driver's own layer, not the page's.** Anything that
+    hit-tests a point (`elementFromPoint`, `elementsFromPoint`, CDP input) sees
+    the panel; anything that decides whether a target is covered must go through
+    `cache.topAt` and the `jx` class. Re-enabling `pointer-events` on the panel
+    body, or dropping `topAt`, brings back silent `not_actionable` refusals. A
+    document that predates the overlay's current `<style>` block keeps the old
+    rules until it navigates (the root, and its style, are created once).
 
 ## Reviewer posture
 

@@ -67,6 +67,25 @@ def test_the_page_script_ages_the_paint_and_flags_a_restore():
     assert "setInterval" in src
 
 
+def test_a_paint_saves_the_panel_state_the_page_ended_up_with(tmp_path, monkeypatch):
+    """Two writers hold the panel state: hud.json and the live `window.__jevHudOpen`.
+    hud.js lets the live value win, so a paint reports it back and the file follows —
+    a collapse the human made is remembered instead of being overwritten by the next
+    paint's default. Without this the two disagree until the next navigation."""
+    from jev_driver import lease
+
+    monkeypatch.setattr(lease, "HUD_STATE_PATH", tmp_path / "hud.json")
+    browser = Browser.__new__(Browser)
+    browser.debug = True
+    browser.session = "session"
+    browser._install_hud = lambda: None
+    browser.call = lambda method, **params: {"result": {"value": False}}
+
+    browser.paint_hud({"goal": "Read the page"})
+
+    assert lease.hud_open() is False
+
+
 def _read_cli_fakes(monkeypatch, painted, *, result=None, raises=None):
     """Drive read_cli.main() with the browser replaced, so paints are observable."""
 
