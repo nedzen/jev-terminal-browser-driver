@@ -28,13 +28,6 @@ class Discovery:
     key: str | None = None
     tabs: list = field(default_factory=list)  # [{targetId, url, active}]
 
-    @property
-    def visibility(self) -> str:
-        return "terminal-browser-pane" if self.source == "terminal-browser" else "background"
-
-
-LAST: Discovery | None = None
-
 
 def _http_json(url: str, timeout: float = 5.0):
     with urllib.request.urlopen(url, timeout=timeout) as resp:
@@ -135,10 +128,8 @@ def _open(host: Host | None, before: set) -> dict:
 
 def discover(cdp_url: str | None = None) -> Discovery:
     """This terminal's visible browser. Never launches a hidden one."""
-    global LAST
     if cdp_url:
-        LAST = attach_explicit(cdp_url)
-        return LAST
+        return attach_explicit(cdp_url)
     host = terminal.find_host()
     browsers = list_browsers()
     browser = _pick(host, browsers)
@@ -147,7 +138,6 @@ def discover(cdp_url: str | None = None) -> Discovery:
         browser = _open(host, {item["key"] for item in browsers})
     _remember(host.id if host else "window", browser["key"], {item["key"] for item in browsers} | {browser["key"]})
     origin = f"http://127.0.0.1:{browser['cdpPort']}"
-    LAST = Discovery(
+    return Discovery(
         websocket_url(origin), origin, "terminal-browser", launched, browser["key"], browser.get("tabs") or []
     )
-    return LAST

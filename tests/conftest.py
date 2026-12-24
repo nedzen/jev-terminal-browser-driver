@@ -17,7 +17,6 @@ def isolated_state(monkeypatch, tmp_path):
     monkeypatch.setattr(tabs, "STATE_DIR", state)
     monkeypatch.setattr(tabs, "OWNED_PATH", state / "tabs.json")
     monkeypatch.setattr(discover, "BROWSERS_PATH", state / "browsers.json")
-    monkeypatch.setattr(discover, "LAST", None)
     real = subprocess.Popen
 
     class GuardedPopen(real):

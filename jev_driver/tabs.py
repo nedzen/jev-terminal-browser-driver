@@ -35,7 +35,6 @@ class Tab:
     target_id: str
     url: str
     navigate: bool
-    new: bool = False
 
 
 def same_document(left: str | None, right: str | None) -> bool:
@@ -106,7 +105,7 @@ def choose_tab(found: discover.Discovery, url: str | None, target_id: str | None
         return Tab(active, url, navigate=True)
     created = _new_tab(found)
     remember_owned(created)
-    return Tab(created, url, navigate=True, new=True)
+    return Tab(created, url, navigate=True)
 
 
 def _new_tab(found: discover.Discovery) -> str:
