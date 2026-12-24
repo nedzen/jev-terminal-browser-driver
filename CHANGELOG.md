@@ -21,73 +21,25 @@ All notable user-facing changes, newest first. Version numbers follow
 - `drive` works inside popups that scroll, leaves optional fields blank, and scrolls a control
   out from under a sticky bar instead of giving up.
 
-### Removed
-
-- The Hermes plugin, the skill, the `status` tool, `wwwdrive-read`, `scripts/drive.py`,
-  `scripts/read.py` and the live harness. `scripts/mcp.py` still works.
-
-### Also changed
-
-- **A read lands on a rendered page.** `read` fired as soon as `Page.navigate`
-  returned, so on x.com it sampled the app shell: zero articles, zero trends, no
-  error. Navigation now waits for the page to stop changing (bounded, 8s cap), and
-  a read that comes back empty settles and looks once more.
-- **A restarted browser's tab is adopted, not duplicated.** After a relaunch the
-  driver had nothing remembered, so a read opened a second tab beside the restored
-  one and a url-less drive blocked with "No page to reuse". Both entry paths now
-  adopt the single page that is already open, and only when it is unambiguous.
-- **A shell is never accepted as the answer.** Cold launches hold the shell still
-  for longer than the settle wait, so `read` also refuses a page that still looks
-  like one (`page_is_shell`, the drive loop's own test) and looks again.
-- **A read paints the overlay.** The panel only ever moved during a drive, so it
-  sat frozen on the last decision while reads ran behind it — honest, with the age
-  stamp, but useless as a monitor. Reads now publish a `READ` state with the page
-  they touched, and the panel is expanded by default instead of starting collapsed.
-- **The debug overlay says how old it is.** Only the drive loop paints it, and
-  every later read re-installs it from `sessionStorage`, so the panel used to sit
-  on an old decision looking current. It now stamps `painted_at` on each paint,
-  ages that stamp in the header (refreshing while it sits there), and marks a
-  panel that came back from storage as `restored · 12m ago`.
-- **The overlay no longer vetoes the click it floats over.** Its panel sits over
-  the page's bottom-right corner; a target there was hit-tested as covered, so
-  "scroll to reveal, then click" could not complete, and the panel was a real
-  input target for the human too. The probe and the executor now hit-test through
-  the driver's own layer (`topAt`) and take it out of the hit test while input is
-  dispatched; only the panel's header takes pointer input, so page content under
-  the panel is clickable. The panel body loses text selection and its own
-  scrollbar with that.
-- **A read that lands on nothing pays for one settle, not three.** A bodyless 404
-  or a PDF viewer never renders text, so the settle could only burn its 10s cap
-  and return the same nothing, twice. A read now asks whether the page is still
-  changing before looking again.
+- `read` waits for the page to stop changing, and looks again when it comes back empty.
+- The debug overlay is a one-line status label. `WWWDRIVE_DEBUG=0` hides it.
 
 ### Fixed
 
 - **Ctrl-C stops the MCP server quietly.** The stdio loop died inside the
   blocking stdin read, so stopping the server printed a `KeyboardInterrupt`
   traceback on stderr. `main` now returns 130 instead: no traceback, same stop.
-- **A navigation that fails to load is an error, not an empty page.** A dead host
-  landed the tab on `chrome-error://chromewebdata/`, which read as
-  `success: true`, `error: null` after 30s of settles. `Page.navigate`'s
-  `errorText` is now reported as the read's error, and a drive that cannot open
-  its tab answers blocked JSON instead of a traceback.
-- **A JSON response page is a document, not a shell.** httpbin's form response is
-  one JSON value whose lines are short fragments, which `page_is_shell` called an
-  unrendered page: the form was submitted correctly and the run ended blocked. A
-  body that parses as one JSON value (or reads as one after the 6k text cap cut
-  it) now counts as a document.
-- A wheel built from a working tree no longer packages `plugin/.crush` agent
-  state, `.cursor`, tests, docs, or the live harness.
+- Enter submits plain HTML forms.
+- A run the model gave up on says so (`reason: model_blocked`).
+- "Row 52" is no longer taken for "Row 51", which ended a run as done.
+- An address that fails to load is an error, not an empty page.
+- A page that is one JSON value counts as loaded.
 
 ### Removed
 
-- **Product metrics and process forensics.** `~/.cache/wwwdrive/metrics.json` is
-  no longer written; the pid/zombie/orphan/spawn/impl-hash/version-manifest
-  evidence lines are gone from `drive.jsonl`. No tool result read them, and the
-  live harness measures itself caller-side. The run event keeps a `run_id` (the
-  pane-idle signal) and the package `version`.
-- `docs/test-catalog.md` (a 950-line stale index of pytest names; use
-  `pytest --collect-only`).
+- The Hermes plugin, the skill, the `status` tool, `wwwdrive-read`, everything in `scripts/`, and
+  the live harness. Register `wwwdrive-mcp` instead of `scripts/mcp.py`.
+- `drive.log` and `metrics.json`; `drive.jsonl` is the one log. `WWWDRIVE_REQUEST_DEDUP`.
 
 ## 1.1.0
 

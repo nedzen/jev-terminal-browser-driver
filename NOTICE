@@ -5,6 +5,6 @@ This product includes code from browser-use/jev-ultrafast
 https://github.com/browser-use/jev-ultrafast
 Copyright (c) 2026 Browser Use. MIT License.
 
-  jev_driver/snapshot.js    verbatim
-  jev_driver/questions.py   verbatim
-  jev_driver/agent.py       two changes, noted in its header
+  jev_driver/snapshot.js      changed
+  jev_driver/questions.py     NEXT_ACTION changed, the rest verbatim
+  jev_driver/drive_agent.py   the loop is rewritten

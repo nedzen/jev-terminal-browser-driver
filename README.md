@@ -50,7 +50,7 @@ clients give up after 5 to 30 s.
 | omp | `"wwwdrive": {"command": "wwwdrive-mcp", "timeout": 300000, "env": {"WWWDRIVE_SURFACE": "${CMUX_SURFACE_ID:-}"}}` |
 
 From a checkout: `uv sync`, then use `<repo>/.venv/bin/wwwdrive-mcp`.
-`WWWDRIVE_DEBUG=0` turns the overlay off.
+`WWWDRIVE_DEBUG=0` hides the status label in the corner of the page.
 
 ## CLI
 
@@ -66,8 +66,7 @@ Model DONE is a claim: check `page_text`.
 
 ## Logs
 
-`~/.cache/wwwdrive/drive.log` and `drive.jsonl`. Tail the log while a run is
-live. Pre-1.0 `~/.cache/jev-driver/` is orphaned.
+`~/.cache/wwwdrive/drive.jsonl`, one JSON line per decision, action and read.
 
 ## Docs
 
@@ -75,14 +74,15 @@ live. Pre-1.0 `~/.cache/jev-driver/` is orphaned.
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | Layout, tick loop, gates |
 | [docs/decisions.md](docs/decisions.md) | Why the gates and boundaries look like this |
-| [docs/live-testing.md](docs/live-testing.md) | Lessons from past live runs |
+| [verify/README.md](verify/README.md) | Checks in the real browser |
 | [docs/known-issues.md](docs/known-issues.md) | Open faults and gotchas |
 | [docs/roadmap.md](docs/roadmap.md) | Open work |
 | [CHANGELOG.md](CHANGELOG.md) | User-facing versions |
 | [AGENTS.md](AGENTS.md) | Contributor agreement |
 
 ```bash
-uv run pytest              # product suite (default, offline)
+uv run pytest              # offline, a few seconds
+uv run pytest verify       # in a real visible browser, about a minute
 uv run ruff check .
 ```
 

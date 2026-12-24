@@ -5,6 +5,8 @@ git; this file keeps the *why* that product code no longer narrates.
 
 ## Stop gates (sev-1 calibration)
 
+Each threshold comes from live runs that went wrong. Do not retune one from a single run.
+
 ### D1 — Zero-action DONE floor 0.95
 
 - **Context:** Live sev-1 rows: legitimate already-satisfied DONEs scored 1.00 /
@@ -39,15 +41,14 @@ git; this file keeps the *why* that product code no longer narrates.
 - **Decision:** Acted DONEs in `[0.6, 0.8)` require `goal_evidenced`
   (`ACTED_DONE_EVIDENCE_MAX = 0.8`) inside `verdict()`.
 - **Rejected then reversed:** Declining this as breaking DONE_MIN-after-action
-  (M16 unit table) — live S2a forced the tighten. Policy lives in `verdict()`,
-  not in bare `done_acceptable`.
+  (M16 unit table) — live S2a forced the tighten. Policy lives in `verdict()`.
 
 ### D5 — Collapse finish/stop into Evidence + verdict()
 
 - **Context:** Finish/stop logic was scattered; BLOCKED look-further order
   drifted (short loading pages without `scroll_down` blocked instead of waiting).
 - **Decision:** `readiness.Evidence` + `verdict()` own policy; `DriveAgent`
-  owns I/O (`_hydrate` / `_auto_scroll` shared by weak DONE and BLOCKED).
+  owns I/O.
 - **Rejected:** Treating missing `scroll_down` as immediate give-up; rebuilding
   Evidence via `**ev.__dict__` to force rescue branches.
 
@@ -60,6 +61,18 @@ git; this file keeps the *why* that product code no longer narrates.
 - **Why:** False done is worse than honest blocked.
 
 ## Product boundary
+
+### D18 — Whole-run tests, and a loop that fits in one file (2026-12)
+
+- **Context:** 509 tests named the loop's internals, so every clean-up broke dozens of them,
+  while two real bugs went unseen: a `model_blocked` reason was lost, and "Row 52" counted as
+  "Row 51", which ended a run as done.
+- **Decision:** Tests drive `wwwdrive drive` with a fake website and a fake model answer. Page-side
+  JavaScript is checked in the real browser (`verify/`). The gates, retry, overlay and settle
+  modules became one plain loop.
+- **Found that way:** Enter never submitted a plain HTML form.
+- **Dropped:** the debug overlay panel (a one-line status label is left), the text log,
+  `WWWDRIVE_REQUEST_DEDUP`, the live harness ledger.
 
 ### D15 — One MCP server and one CLI; no plugin, no skill (2026-12)
 
@@ -113,53 +126,13 @@ git; this file keeps the *why* that product code no longer narrates.
 - Never `Target.closeTarget` / `activateTarget` / device-metrics override
   (TUI `PageHost` crash).
 - CDP websocket needs `suppress_origin=True`.
-- Driver `#jev=<ns>` fragment is stripped from freshness markers.
-
-## Layout (this handoff)
-
-### D11 — Module seams (file names superseded by architecture.md)
-
-- **Decision:** `browser.py` + `lease` / `probe` / `ops` / `settle` (navigation
-  and waiting) / `hud` (payload + painter); `DriveAgent` owns the tick and the
-  command (`agent.py` is `Agent = DriveAgent`); `gates.FinishGates` owns the
-  finish/stop gate and its side effects; `act_retry` owns stale retries and the
-  click undo guards; `model.py` assembles the request and `model_wire.py` owns
-  HTTP, endpoints, and response validation; `instances.py` owns every
-  `CMUX_*`/`HERDR_*` read. Drop unused live `regress` / baseline path.
-- **Why:** Reviewable seams; one loop owner; one gate owner; one environment
-  reader; less dead surface. The gate bodies were moved unchanged — a refactor
-  of the loop must not retune a failure mode that was expensive to find.
-- **Rejected:** Production reaper without a caller; keeping dual Agent/
-  DriveAgent as separate upstream-verbatim forever; hoisting the decision rules
-  to a shared top-level key (the endpoint rejects unknown sibling keys).
-
-### D12 — Drop the product's fleet forensics
-
-- **Context:** `metrics.py` wrote a per-run aggregate nobody read; the process
-  half of `instances.py` (pid tables, zombie/orphan reports, spawn tracking,
-  implementation hashes, version manifests) only fed evidence lines into
-  `drive.jsonl`. The live harness measures itself caller-side.
-- **Decision:** Remove both. Keep the run event's `run_id` (the pane-idle
-  signal) and the package `version`; keep `instances.py` as the herdr/
-  root-terminal refusal only.
-- **Why:** No tool result read the data, and 1,400 production + 2,300 test lines
-  carried more surface than the three-tool contract.
-- **Rejected:** Moving it behind a debug flag — a diagnostics module with no
-  reader is still a module to maintain.
 
 ## Adapter & measurement
-
-### D13a — MCP imports plugin schemas (superseded by D15)
-
-- Schemas cannot drift by construction; description strings are still parity-
-  tested so a hand-edited MCP list cannot silently diverge.
 
 ### D13 — Gate metric is caller-ingested bytes/call
 
 - Jev token totals vary ±32% and are diagnosis-only. Scoreboard gate is
   payload B/c + suite green + decision-sequence equivalence.
-- Shipped: H1 request de-dup (`WWWDRIVE_REQUEST_DEDUP`, opt-in); H2 insights
-  explicit-only (~1.8KB/call saved).
 
 ### D14 — Enter-submit stays narrow
 
