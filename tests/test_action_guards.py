@@ -8,10 +8,11 @@ undo checks.
 
 from unittest.mock import Mock
 
-from jev_driver.browser import Browser, StalePage, _offer_enter, browser_operation
+from jev_driver.browser import Browser, StalePage
 from jev_driver.cli import tick_record
 from jev_driver.drive_agent import DriveAgent
-from plugin import handler
+from jev_driver.ops import _offer_enter, browser_operation
+from jev_driver.result import drive_result
 
 SHELL = "Menu\nHome\nSearch\nAbout\nHelp"
 
@@ -19,7 +20,6 @@ SHELL = "Menu\nHome\nSearch\nAbout\nHelp"
 def test_weak_done_on_shell_waits_for_posts(monkeypatch):
     monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
     agent = DriveAgent.__new__(DriveAgent)
-    agent.screenshots = False
     agent.debug = False
     browser = Mock()
     browser.sleep = Mock()
@@ -45,7 +45,6 @@ def test_weak_done_on_shell_waits_for_posts(monkeypatch):
 def test_second_weak_done_is_not_success(monkeypatch):
     monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
     agent = DriveAgent.__new__(DriveAgent)
-    agent.screenshots = False
     agent._weak_done = 1
     text = "A long visible post about browsing with an agent and Jev. " * 4
     agent.state = {
@@ -68,9 +67,8 @@ def test_second_weak_done_is_not_success(monkeypatch):
     assert rec["reason"] == "weak_done"
     assert "not confirmed" in rec["why"]
     assert "visible post" in rec["page_text"]
-    out = handler.compact_result([rec], 1)
-    assert out["success"] is False
-    assert out["reason"] == "weak_done"
+    out = drive_result([rec])
+    assert (out["status"], out["reason"]) == ("blocked", "weak_done")
     assert "visible post" in out["page_text"]
 
 
@@ -91,11 +89,10 @@ def test_two_unexecuted_types_stop(monkeypatch):
 
 
 def test_stale_click_retries_the_same_like(monkeypatch):
-    from jev_driver.drive_agent import _click_named
+    from jev_driver.act_retry import _click_named
 
     monkeypatch.setattr("jev_driver.drive_agent.write_event", lambda event: None)
     agent = DriveAgent.__new__(DriveAgent)
-    agent.screenshots = False
     clicked = {}
 
     def act(action, page, text=None, **kw):
@@ -141,7 +138,6 @@ def test_stale_fill_retries_on_the_same_label(monkeypatch):
         lambda context: ("jev browser agent", {"model": "m", "latency_ms": 1}),
     )
     agent = DriveAgent.__new__(DriveAgent)
-    agent.screenshots = False
     typed = {}
 
     def act(action, page, text=None, **kw):
@@ -260,15 +256,8 @@ def test_repeat_click_on_an_unchanged_control_is_allowed(monkeypatch):
     assert agent._would_undo(other, page) is False
 
 
-def test_new_tab_marker_is_a_fragment():
-    from jev_driver.browser import _unique_url
-
-    assert _unique_url("https://x.com/search?q=a").startswith("https://x.com/search?q=a#jev=")
-    assert "&jev=" in _unique_url("https://x.com/#top")
-
-
 def test_click_survives_ticking_counts_but_not_a_new_document():
-    from jev_driver.browser import _same_target
+    from jev_driver.probe import _same_target
 
     key = [1.0, "https://x.com/home", 0, 0, 1, 1, []]
     guard = [7, "button", "8933 Likes. Like", *[None] * 4, False, *[None] * 5, "@a · 2m 8933"]
@@ -282,7 +271,7 @@ def test_click_survives_ticking_counts_but_not_a_new_document():
 
 
 def test_scroll_only_needs_the_same_document():
-    from jev_driver.browser import _same_document
+    from jev_driver.probe import _same_document
 
     page = {"page_key": [1.0, "https://x.com/home"], "url": "https://x.com/home"}
     assert _same_document(page, [1.0, "https://x.com/home"]) is True
@@ -302,13 +291,13 @@ def test_panel_is_expanded_until_a_human_collapses_it():
     """The panel is a thing a human asked to watch: it starts open, and only an
     explicit collapse is remembered. A missing state file used to mean collapsed,
     so a fresh machine drew a panel nobody could read."""
-    from jev_driver import browser
+    from jev_driver import tabs
 
-    assert browser.hud_open() is True, "no saved state must default to visible"
-    browser.save_hud_open(False)
-    assert browser.hud_open() is False
-    browser.save_hud_open(True)
-    assert browser.hud_open() is True
+    assert tabs.hud_open() is True, "no saved state must default to visible"
+    tabs.save_hud_open(False)
+    assert tabs.hud_open() is False
+    tabs.save_hud_open(True)
+    assert tabs.hud_open() is True
 
 
 def test_headline_feed_is_not_a_loading_shell():
@@ -366,8 +355,8 @@ def test_same_link_is_not_followed_twice_but_next_is(monkeypatch):
 
 
 def test_target_labels_clip_to_cli_width():
-    from jev_driver.drive_agent import label_of
-    from plugin.core.trace import target_labels as _target_labels
+    from jev_driver.trace import label_of
+    from jev_driver.trace import target_labels as _target_labels
 
     long = "[3] " + "L" * 100 + "; role=button"
     out = _target_labels({"operation": "CLICK", "request": {"questions": {"click_target": {"criteria": {"3": long}}}}})

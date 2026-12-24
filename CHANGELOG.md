@@ -8,20 +8,26 @@ All notable user-facing changes, newest first. Version numbers follow
 
 ### Added
 
-- **`wwwdrive-mcp` console script.** The MCP server now ships in the wheel, so
-  `pipx`/`uv tool install` is enough: `{"command": "wwwdrive-mcp"}`. No
-  checkout, no `uv run --directory`.
-- **`wwwdrive-read`** for the read CLI; `wwwdrive` stays the drive CLI.
+- **`wwwdrive-mcp`** ships in the wheel: `{"command": "wwwdrive-mcp"}` is the whole setup.
+- **One CLI:** `wwwdrive drive`, `wwwdrive read`, `wwwdrive check`.
+- `read` has `save_to`, keeps rows a feed drops while scrolling, and adds a `note` when the
+  site is signed out or checking for bots. Results carry `next`.
 
 ### Changed
 
-- Adapters run `python -m jev_driver.cli` / `jev_driver.read_cli`. The repo's
-  `scripts/drive.py`, `scripts/read.py`, and `scripts/mcp.py` are shims, so
-  client configs registered against them keep working.
-- `status` reports `package` (installed wheel or an explicit checkout) in place
-  of the checkout-only `driver_home` and `python_env` checks.
-- The server version comes from distribution metadata instead of a hard-coded
-  string.
+- **The browser opens in the terminal you are looking at**, also from herdr, and from agents
+  that strip the environment or run MCP servers in a shared background process.
+- Every call ends inside 300 s.
+- `drive` works inside popups that scroll, leaves optional fields blank, and scrolls a control
+  out from under a sticky bar instead of giving up.
+
+### Removed
+
+- The Hermes plugin, the skill, the `status` tool, `wwwdrive-read`, `scripts/drive.py`,
+  `scripts/read.py` and the live harness. `scripts/mcp.py` still works.
+
+### Also changed
+
 - **A read lands on a rendered page.** `read` fired as soon as `Page.navigate`
   returned, so on x.com it sampled the app shell: zero articles, zero trends, no
   error. Navigation now waits for the page to stop changing (bounded, 8s cap), and
@@ -57,6 +63,9 @@ All notable user-facing changes, newest first. Version numbers follow
 
 ### Fixed
 
+- **Ctrl-C stops the MCP server quietly.** The stdio loop died inside the
+  blocking stdin read, so stopping the server printed a `KeyboardInterrupt`
+  traceback on stderr. `main` now returns 130 instead: no traceback, same stop.
 - **A navigation that fails to load is an error, not an empty page.** A dead host
   landed the tab on `chrome-error://chromewebdata/`, which read as
   `success: true`, `error: null` after 30s of settles. `Page.navigate`'s

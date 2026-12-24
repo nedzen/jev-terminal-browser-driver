@@ -12,7 +12,7 @@ import httpx
 import pytest
 from model_requests import CLICK_ONE, CLICK_TWO, GOAL, choice, page
 
-from jev_driver import model
+from jev_driver import model, model_wire
 
 NO_KEY_ENV = ("TYPESAFE_API_KEY", "DECISION_GATE_API_KEY", "OPENROUTER_API_KEY", "TEXT_MODEL_API_KEY")
 
@@ -22,7 +22,7 @@ NO_KEY_ENV = ("TYPESAFE_API_KEY", "DECISION_GATE_API_KEY", "OPENROUTER_API_KEY",
 )
 def test_probability_sums_within_tolerance_are_accepted(probabilities):
     answer = {"choice": "a", "confidence": 0.9, "probabilities": probabilities}
-    assert model.validate_choice(answer, {"a", "b"})["choice"] == "a"
+    assert model_wire.validate_choice(answer, {"a", "b"})["choice"] == "a"
 
 
 @pytest.mark.parametrize("probabilities", [{"a": 0.8, "b": 0.25}, {"a": 0.9, "b": 0.0, "c": 0.0}])
@@ -30,12 +30,12 @@ def test_probability_sums_beyond_tolerance_are_rejected(probabilities):
     ids = set(probabilities)
     answer = {"choice": "a", "confidence": 0.9, "probabilities": probabilities}
     with pytest.raises(ValueError, match="Invalid TypeSafe"):
-        model.validate_choice(answer, ids)
+        model_wire.validate_choice(answer, ids)
 
 
 def test_decision_key_is_accepted_for_the_chosen_option():
     answer = {"decision": "a", "confidence": 0.9, "probabilities": {"a": 0.6, "b": 0.4}}
-    validated = model.validate_choice(answer, {"a", "b"})
+    validated = model_wire.validate_choice(answer, {"a", "b"})
     assert validated["choice"] == "a"
     assert validated["decision"] == "a"
     # raw_answers keep the backend's own spelling; normalization is a copy.
@@ -47,21 +47,22 @@ def test_decision_key_is_validated_as_strictly_as_choice():
     # probability set that does not cover the ids, a non-maximal pick, and a
     # missing confidence.
     with pytest.raises(ValueError, match="Invalid TypeSafe"):
-        model.validate_choice({"decision": "invented", "confidence": 1.0, "probabilities": {"a": 1.0}}, {"a"})
+        model_wire.validate_choice({"decision": "invented", "confidence": 1.0, "probabilities": {"a": 1.0}}, {"a"})
     with pytest.raises(ValueError, match="Invalid TypeSafe"):
-        model.validate_choice({"decision": "a", "confidence": 1.0, "probabilities": {"a": 0.6}}, {"a"})
+        model_wire.validate_choice({"decision": "a", "confidence": 1.0, "probabilities": {"a": 0.6}}, {"a"})
     with pytest.raises(ValueError, match="Invalid TypeSafe"):
-        model.validate_choice({"decision": "a", "confidence": 1.0}, {"a"})
+        model_wire.validate_choice({"decision": "a", "confidence": 1.0}, {"a"})
     with pytest.raises(ValueError, match="Invalid TypeSafe"):
-        model.validate_choice({"decision": "a", "confidence": 1.0, "probabilities": {"a": 0.4, "b": 0.6}}, {"a", "b"})
+        reply = {"decision": "a", "confidence": 1.0, "probabilities": {"a": 0.4, "b": 0.6}}
+        model_wire.validate_choice(reply, {"a", "b"})
 
 
 def test_agreeing_dual_keys_pass_and_disagreeing_ones_do_not():
     both = {"choice": "a", "decision": "a", "confidence": 0.9, "probabilities": {"a": 1.0}}
-    assert model.validate_choice(both, {"a"})["choice"] == "a"
+    assert model_wire.validate_choice(both, {"a"})["choice"] == "a"
     conflicting = {"choice": "a", "decision": "b", "confidence": 0.9, "probabilities": {"a": 1.0}}
     with pytest.raises(ValueError, match="Invalid TypeSafe"):
-        model.validate_choice(conflicting, {"a"})
+        model_wire.validate_choice(conflicting, {"a"})
 
 
 def test_dual_key_answers_flow_through_choose(monkeypatch):
@@ -88,7 +89,7 @@ def test_dual_key_answers_flow_through_choose(monkeypatch):
 @pytest.mark.parametrize("key", ["", None])
 def test_an_empty_key_sends_no_authorization_header(monkeypatch, key):
     post = Mock(return_value=httpx.Response(200, json={"ok": True}))
-    monkeypatch.setattr(model.CLIENT, "post", post)
+    monkeypatch.setattr(model_wire.CLIENT, "post", post)
     assert model.post_json("http://127.0.0.1:8080/v1/systemone", key, {}) == {"ok": True}
     sent = post.call_args.kwargs["headers"]
     assert not any(name.lower() == "authorization" for name in sent or ())
@@ -96,7 +97,7 @@ def test_an_empty_key_sends_no_authorization_header(monkeypatch, key):
 
 def test_a_real_key_still_sends_the_bearer_header(monkeypatch):
     post = Mock(return_value=httpx.Response(200, json={"ok": True}))
-    monkeypatch.setattr(model.CLIENT, "post", post)
+    monkeypatch.setattr(model_wire.CLIENT, "post", post)
     model.post_json("https://api.typesafe.ai/v1/systemone", "secret", {})
     assert post.call_args.kwargs["headers"] == {"Authorization": "Bearer secret"}
 
@@ -193,7 +194,7 @@ def test_a_keyless_text_helper_works_against_a_configured_endpoint(monkeypatch, 
     value, meta = model.field_text({"goal": GOAL})
     assert value == "Zurich"
     assert seen == [("http://127.0.0.1:11434/v1/chat/completions", None)]
-    assert meta["model"] == "inception/mercury-2.5"
+    assert meta["model"] == "~anthropic/claude-haiku-latest"
 
 
 def test_a_keyed_text_helper_call_is_unchanged(monkeypatch, keyless):
@@ -230,7 +231,7 @@ def test_a_deepseek_base_still_switches_the_reasoning_block(monkeypatch, keyless
 
 def test_empty_key_retries_still_omit_the_header(monkeypatch):
     post = Mock(side_effect=[httpx.Response(503, json={"error": "busy"}), httpx.Response(200, json={"ok": True})])
-    monkeypatch.setattr(model.CLIENT, "post", post)
+    monkeypatch.setattr(model_wire.CLIENT, "post", post)
     monkeypatch.setattr(time, "sleep", lambda s: None)
     assert model.post_json("http://127.0.0.1:8080/v1/systemone", "", {}) == {"ok": True}
     assert post.call_count == 2

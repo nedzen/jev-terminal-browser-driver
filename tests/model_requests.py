@@ -4,7 +4,7 @@ Not a test module. Shared by test_model_provenance.py (provenance and parsing)
 and test_model_endpoints.py (validation, keys, endpoints).
 """
 
-from jev_driver.browser import fingerprint
+from jev_driver.probe import fingerprint
 
 URL = "https://example.test/"
 GOAL = "Find a book"

@@ -9,8 +9,8 @@ doesn't fit on one page it won't be followed.
   "while I'm here" refactors. A good change is small and reviewable.
 - No new dependencies (pip or npm) without a stated reason. Stdlib first.
 - No new tool surface, schema fields, or result fields unless the task
-  says so. Surface changes ripple across Hermes/MCP/OpenCode + parity
-  tests; propose them, don't smuggle them.
+  says so. Every agent reads the surface; propose changes, don't
+  smuggle them.
 
 ## Production code
 
@@ -22,11 +22,10 @@ doesn't fit on one page it won't be followed.
 
 ## Tests
 
-Two commands are the gate, both green:
+The gate, green:
 
 ```
-uv run pytest               # product suite (default; fast, offline)
-uv run pytest scripts/live  # harness self-tests (run when touching scripts/live)
+uv run pytest   # fast, offline
 ```
 
 Tests are mandatory for new behavior — agent-written code has repeatedly

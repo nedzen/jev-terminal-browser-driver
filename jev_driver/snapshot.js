@@ -1,4 +1,4 @@
-/* Verbatim from https://github.com/browser-use/jev-ultrafast (c) 2026 Browser Use, MIT License. */
+/* From https://github.com/browser-use/jev-ultrafast, with changes (c) 2026 Browser Use, MIT License. */
 (() => {
   if (!document.body) return null;
   const cache = window.__jevFast ||= {ids:new WeakMap(), nodes:new Map(), next:1};
@@ -60,11 +60,31 @@
     const stack=document.elementsFromPoint?document.elementsFromPoint(x,y):[];
     return stack.find(node=>node&&!(node.closest&&node.closest('[data-jev-hud]')))||null;
   };
+  // The wheel lands mid-window: on a popup or app pane with its own scroll bar, that moves,
+  // not the page. x.com's advanced search hides half its fields that way.
+  cache.pane=()=>{
+    let e=cache.topAt(innerWidth/2,innerHeight/2);
+    while (e && !(e.scrollHeight>e.clientHeight+2 && /auto|scroll/.test(getComputedStyle(e).overflowY)))
+      e=e.parentElement;
+    return e===document.documentElement || e===document.body ? null : e;
+  };
+  // Behind a popup that fills the window: a person cannot click it, so do not offer it.
+  // Only a full-window layer counts. A label drawn over its own field covers it too, and
+  // that field is still usable.
+  const behindPopup=(e,x,y)=>{
+    for (let n=cache.topAt(x,y); n && !n.contains(e); n=n.parentElement) {
+      const r=n.getBoundingClientRect();
+      if (r.width>=innerWidth*0.95 && r.height>=innerHeight*0.95 && getComputedStyle(n).position==='fixed')
+        return !e.contains(n);
+    }
+    return false;
+  };
   const actions=[];
   for (const e of document.querySelectorAll(selector)) {
     if (!safe(e) || !visible(e) || e.matches(':disabled') || e.closest('[aria-disabled="true"]')) continue;
     const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2, rname=role(e);
     if (!rname || r.width<=0 || r.height<=0 || x<0 || y<0 || x>=innerWidth || y>=innerHeight) continue;
+    if (behindPopup(e,x,y)) continue;
     if (rname==='gridcell' && e.querySelector('button,[role="button"]')) continue;
     const base={node:identity(e),role:rname,label:name(e)||rname,
       rect:{x:r.x,y:r.y,w:r.width,h:r.height}};
@@ -97,7 +117,9 @@
       words.push(value); length+=value.length;
     }
   }
-  const text=words.join('\n').slice(0,6000), height=document.documentElement.scrollHeight;
+  const pane=cache.pane(), paneY=pane?pane.scrollTop:0, paneRoom=pane?pane.scrollHeight-pane.clientHeight:0;
+  const top=scrollY+paneY, height=document.documentElement.scrollHeight+paneRoom;
+  const text=words.join('\n').slice(0,6000);
   const page_key=cache.pageKey(), guards={};
   for (const a of actions) if (!(a.node in guards)) guards[a.node]=cache.guard(cache.nodes.get(a.node));
   // Compare meaning and identity. Geometry is always resolved and hit-tested just before input.
@@ -107,9 +129,9 @@
   const omitted_actions=Math.max(0,actions.length-250);
   actions.splice(250);
   actions.forEach((a,i)=>a.id='e'+(i+1));
-  if (scrollY+innerHeight<height-2) actions.push({id:'scroll_down',kind:'scroll',label:'Scroll down',delta:560});
-  if (scrollY>0) actions.push({id:'scroll_up',kind:'scroll',label:'Scroll up',delta:-560});
+  if (top+innerHeight<height-2) actions.push({id:'scroll_down',kind:'scroll',label:'Scroll down',delta:560});
+  if (top>0) actions.push({id:'scroll_up',kind:'scroll',label:'Scroll up',delta:-560});
   actions.push({id:'wait',kind:'wait',label:'Wait for the page to update'});
   return {url:location.href,title:document.title,w:innerWidth,h:innerHeight,text,
-    scroll:{y:scrollY,height},actions,marker,page_key,guards,omitted_actions};
+    scroll:{y:top,height},actions,marker,page_key,guards,omitted_actions};
 })()

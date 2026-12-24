@@ -4,33 +4,20 @@ The gate that may stop a run is `gates.FinishGates`, the overlay payload is
 `hud.py`, and stale-page recovery is `act_retry.py`.
 """
 
-import base64
 import time
-from pathlib import Path
-
-from plugin.core.trace import label_of  # noqa: F401 — re-exported: callers import it from here
 
 from . import act_retry
 from .act_retry import RetryMethods
 from .browser import Browser, StalePage
-from .gates import (
-    FinishGates,
-    _top_operation,  # noqa: F401 — re-exported: callers import it from here
-)
+from .gates import FinishGates
 from .hud import hud_payload
 from .model import action_space, choose, field_context, field_text
+from .model_wire import LeaveBlank
 from .questions import MAX_STEPS
-from .readiness import (
-    REASON_WHY,
-    why_text,
-)
+from .readiness import REASON_WHY
 from .runlog import write_event
 
 TIME_BUDGET_WHY = REASON_WHY["time_budget"]
-
-# `_why` and `_click_named` used to be defined here; callers still import them.
-_why = why_text
-_click_named = act_retry._click_named
 
 _TERMINAL = {"DONE", "BLOCKED"}
 
@@ -48,19 +35,18 @@ class DriveAgent(FinishGates, RetryMethods):
     HYDRATE_MAX_ROUNDS = 3
     HYDRATE_SHELL_ROUNDS = 8
     HYDRATE_SLEEP_S = 0.4
+    _leave_blank: frozenset = frozenset()  # fields the goal wants empty: not offered again
     sleep = staticmethod(time.sleep)
 
-    def __init__(self, url, goals, *, debug=False, time_budget_s=None, record_dir=None, screenshots=False):
+    def __init__(self, tab, goals, *, debug=False, time_budget_s=None):
         task = goals.strip() if isinstance(goals, str) else "\n".join(goals).strip()
         if not task:
             raise ValueError("Supply a task")
         plan = [task]
         self.pending_text = None
-        self.browser = Browser(url)
-        self.record_dir = Path(record_dir) if record_dir else None
-        self.screenshots = screenshots or bool(record_dir)
+        self.browser = Browser(tab)
         try:
-            page = self.browser.observe(screenshot=self.screenshots)
+            page = self.browser.observe(screenshot=False)
         except Exception:
             self.browser.close()
             raise
@@ -77,11 +63,7 @@ class DriveAgent(FinishGates, RetryMethods):
             text_calls=[],
             elapsed_ms=0,
             started_at=None,
-            record=bool(self.record_dir),
         )
-        if self.record_dir:
-            self.record_dir.mkdir(parents=True, exist_ok=True)
-            (self.record_dir / "000000.jpg").write_bytes(base64.b64decode(page["screenshot"]))
         self.debug = debug
         # Optional inner deadline; timeout_s stays the outer subprocess kill.
         self.time_budget_s = None if time_budget_s in (None, "") else int(time_budget_s)
@@ -131,7 +113,7 @@ class DriveAgent(FinishGates, RetryMethods):
                 state = self.state
                 state["decision"] = None
                 state["status"] = "ready"
-                state["page"] = state["browser"].observe(screenshot=self.screenshots)
+                state["page"] = state["browser"].observe(screenshot=False)
                 state["elapsed_ms"] = round((time.perf_counter() - state["started_at"]) * 1000)
                 return self.snapshot()
         if name == "predict":
@@ -148,13 +130,16 @@ class DriveAgent(FinishGates, RetryMethods):
         if state["started_at"] is None:
             state["started_at"] = time.perf_counter()
         if not state["browser"].fresh(state["page"]):
-            state["page"] = state["browser"].observe(screenshot=self.screenshots)
+            state["page"] = state["browser"].observe(screenshot=False)
         state["decision"] = None
         if state["status"] in {"done", "blocked"}:
             raise ValueError("This run has stopped. Start a fresh demo.")
         if len(state["decisions"]) >= MAX_STEPS * 2:
             raise ValueError("Reached the demo's model-call budget")
-        state["decision"] = choose(state["page"], state["goal"], state["history"])
+        offered = [
+            a for a in state["page"]["actions"] if a.get("node") is None or a["node"] not in self._leave_blank
+        ]
+        state["decision"] = choose({**state["page"], "actions": offered}, state["goal"], state["history"])
         state["decisions"].append(
             {
                 **state["decision"],
@@ -203,7 +188,12 @@ class DriveAgent(FinishGates, RetryMethods):
         if action["kind"] == "fill":
             if not state["browser"].fresh(page):
                 raise StalePage("Page changed before text generation. Choose again.")
-            text, helper = self._fill_text(action, page)
+            try:
+                text, helper = self._fill_text(action, page)
+            except LeaveBlank:
+                self._leave_blank = self._leave_blank | {action.get("node")}
+                state["status"] = "ready"
+                return self.snapshot()
         state["browser"].act(action, page, text=text)
         self.pending_text = None
         state["elapsed_ms"] = round((time.perf_counter() - state["started_at"]) * 1000)
@@ -228,17 +218,13 @@ class DriveAgent(FinishGates, RetryMethods):
                 "elapsed_ms": state["elapsed_ms"],
             }
         )
-        state["page"] = state["browser"].observe(screenshot=self.screenshots)
+        state["page"] = state["browser"].observe(screenshot=False)
         state["elapsed_ms"] = round((time.perf_counter() - state["started_at"]) * 1000)
         state["history"][-1].update(
             page_changed=state["page"]["fingerprint"] != page["fingerprint"],
             url=state["page"]["url"],
             elapsed_ms=state["elapsed_ms"],
         )
-        if state["record"]:
-            (self.record_dir / f"{state['elapsed_ms']:06d}.jpg").write_bytes(
-                base64.b64decode(state["page"]["screenshot"])
-            )
         repeated = state["history"][-3:]
         state["status"] = (
             "blocked"

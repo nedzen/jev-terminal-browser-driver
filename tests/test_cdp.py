@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 
 from jev_driver import cdp as cdp_mod
-from jev_driver.browser import browser_operation
+from jev_driver.ops import browser_operation
 
 
 def test_target_methods_do_not_carry_session_id(monkeypatch):

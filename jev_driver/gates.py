@@ -149,7 +149,7 @@ class FinishGates:
             browser.act(scroll, page)
         except StalePage:
             pass
-        state["page"] = browser.observe(screenshot=getattr(self, "screenshots", False))
+        state["page"] = browser.observe(screenshot=False)
         history = state.setdefault("history", [])
         history.append(
             {
@@ -281,5 +281,4 @@ class FinishGates:
         state["status"] = "ready"
         return self.snapshot()
 
-    # ------------------------------------------------------------------ hud
 

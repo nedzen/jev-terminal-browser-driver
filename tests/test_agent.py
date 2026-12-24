@@ -8,8 +8,10 @@ from unittest.mock import Mock
 import pytest
 
 from jev_driver import drive_agent as loop
-from jev_driver import model
-from jev_driver.browser import StalePage, browser_operation, fingerprint
+from jev_driver import model, model_wire
+from jev_driver.browser import StalePage
+from jev_driver.ops import browser_operation
+from jev_driver.probe import fingerprint
 
 
 def page():
@@ -61,7 +63,7 @@ def test_invalid_choice_is_rejected(mutation):
     else:
         a["confidence"] = 5
     with pytest.raises(ValueError, match="Invalid TypeSafe"):
-        model.validate_choice(a, {"a", "b"})
+        model_wire.validate_choice(a, {"a", "b"})
 
 
 def test_one_index_per_node_with_operation_specific_targets():
@@ -177,7 +179,6 @@ def test_missing_text_credential_stops_before_guessing(monkeypatch):
 @pytest.fixture
 def runner():
     a = loop.DriveAgent.__new__(loop.DriveAgent)
-    a.screenshots = False
     a.pending_text = None
     p = page()
     a.state = {
@@ -201,6 +202,21 @@ def test_stale_decision_is_consumed_before_any_mutation(runner):
         runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
     runner.state["browser"].act.assert_not_called()
     assert runner.state["decision"] is None
+
+
+def test_a_field_that_should_stay_empty_is_skipped_and_not_offered_again(runner, monkeypatch):
+    """X's advanced search has six text fields; the goal fills two. One "" used to end the run."""
+    post = Mock(return_value={"choices": [{"message": {"content": '{"text": ""}'}}]})
+    monkeypatch.setattr(model, "post_json", post)
+    monkeypatch.setenv("TEXT_MODEL_API_KEY", "test")
+    snap = runner.command("act", {"fingerprint": runner.state["page"]["fingerprint"]})
+    assert (snap["status"], snap["history"], post.call_count) == ("ready", [], 1)
+    runner.state["browser"].act.assert_not_called()
+    choose = Mock(return_value=decision())
+    monkeypatch.setattr(loop, "choose", choose)
+    runner.command("predict")
+    offered = choose.call_args.args[0]["actions"]
+    assert offered and not [action for action in offered if action["kind"] == "fill"]
 
 
 def test_generated_text_reused_only_for_identical_retry_context(runner, monkeypatch):

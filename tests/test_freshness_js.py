@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from jev_driver.browser import _probe_expression
+from jev_driver.probe import _probe_expression
 
 KEY = [1.0, "https://x.com/home", 0, 0, 1200, 800, [[4, ""]]]
 GUARD = [7, "button", "8933 Likes. Like", None, None, None, None, False, None, None, None, None, "/p/1", "@a · 2m"]
@@ -37,6 +37,7 @@ function makeElement(s, children) {
     getAttribute: (name) => (s.attributes || {})[name] !== undefined ? s.attributes[name] : null,
     contains: (other) => other === self || (children || []).includes(other),
     getBoundingClientRect: () => s.rect || {x: 0, y: 0, width: 0, height: 0},
+    scrollIntoView: () => { if (spec.stickyBar) stack.splice(0, 1); },
   };
   return self;
 }
@@ -68,10 +69,10 @@ process.stdout.write(JSON.stringify(eval(expression)));
 """
 
 
-def run_probe(tmp_path, spec):
+def run_probe(tmp_path, spec, **options):
     node = shutil.which("node")
     probe_path = tmp_path / "probe.js"
-    probe_path.write_text(_probe_expression(7))
+    probe_path.write_text(_probe_expression(7, **options))
     harness_path = tmp_path / "harness.js"
     harness_path.write_text(HARNESS)
     proc = subprocess.run(
@@ -109,6 +110,14 @@ def test_probe_js_reports_five_boolean_flags(tmp_path):
 @node_only
 def test_probe_js_hit_test_follows_element_from_point(tmp_path):
     assert flags_of(run_probe(tmp_path, {**LIVE, "covered": True})) == [True, True, True, False, True]
+
+
+@node_only
+def test_a_control_under_a_sticky_bar_is_scrolled_clear(tmp_path):
+    """Kalshi's "2 more" sat under the bottom trade bar and was refused until the run gave up."""
+    spec = {**LIVE, "covered": True, "stickyBar": True}
+    assert flags_of(run_probe(tmp_path, spec)) == [True, True, True, False, True]
+    assert flags_of(run_probe(tmp_path, spec, uncover=True)) == [True, True, True, True, True]
 
 
 @node_only
@@ -193,3 +202,65 @@ def test_probe_js_never_snapshots_the_page():
     # `topAt` so the driver's own overlay cannot veto a target it floats over.
     for required in ("attached", "live", "inView", "hit", "writable", "topAt(", "checkVisibility"):
         assert required in expression
+
+
+POPUP_HARNESS = """
+const source = require('fs').readFileSync('jev_driver/snapshot.js', 'utf8');
+const start = source.indexOf('const behindPopup='), end = source.indexOf('const actions=[];');
+globalThis.innerWidth = 1000; globalThis.innerHeight = 800;
+const make = (name, width, height, position, kids = []) => {
+  const self = {name, position, kids, parentElement: null,
+    contains: (o) => o === self || kids.some((k) => k.contains(o)),
+    getBoundingClientRect: () => ({width, height})};
+  kids.forEach((k) => { k.parentElement = self; });
+  return self;
+};
+globalThis.getComputedStyle = (n) => ({position: n.position});
+const icon = make('icon', 10, 10, 'static'), button = make('button', 80, 20, 'static', [icon]);
+const label = make('label', 80, 20, 'absolute'), bar = make('bar', 1000, 60, 'fixed');
+const inside = make('inside', 90, 20, 'static'), modal = make('modal', 1000, 800, 'fixed', [inside]);
+make('app', 1000, 800, 'fixed', [button, label, bar]);
+const top = {icon, button, label, bar, inside, modal};
+const cache = {topAt: () => top[process.argv[1]]};
+const behindPopup = eval('(() => {' + source.slice(start, end) + '; return behindPopup; })()');
+process.stdout.write(String(behindPopup(button, 1, 1)));
+"""
+
+
+@pytest.mark.parametrize(
+    ("on_top", "hidden"),
+    [("modal", "true"), ("inside", "true"), ("icon", "false"), ("button", "false"), ("label", "false"),
+     ("bar", "false")],
+)
+def test_controls_behind_a_full_window_popup_are_not_offered(on_top, hidden):
+    """Kalshi's search popup: the covered "Search" button was chosen and refused until the run gave up."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    done = subprocess.run([node, "-e", POPUP_HARNESS, on_top], capture_output=True, text=True, timeout=30)
+    assert done.stdout == hidden, done.stderr
+
+
+PANE_HARNESS = """
+const source = require('fs').readFileSync('jev_driver/snapshot.js', 'utf8');
+const start = source.indexOf('cache.pane='), end = source.indexOf('// Behind a popup');
+const box = (name, tall, shown, overflowY, parentElement) =>
+  ({name, scrollHeight: tall, clientHeight: shown, overflowY, parentElement});
+globalThis.innerWidth = 1000; globalThis.innerHeight = 800;
+globalThis.getComputedStyle = (n) => ({overflowY: n.overflowY});
+const body = box('body', 4000, 800, 'auto', null);
+const popup = box('popup', 2000, 600, 'auto', body), clipped = box('clipped', 900, 300, 'hidden', popup);
+globalThis.document = {body, documentElement: {}};
+const cache = {topAt: () => ({body, popup, clipped})[process.argv[1]]};
+eval(source.slice(start, end));
+process.stdout.write(String(cache.pane()?.name ?? null));
+"""
+
+
+@pytest.mark.parametrize(("under_the_wheel", "pane"), [("clipped", "popup"), ("popup", "popup"), ("body", "null")])
+def test_the_pane_that_scrolls_is_the_one_under_the_wheel(under_the_wheel, pane):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    done = subprocess.run([node, "-e", PANE_HARNESS, under_the_wheel], capture_output=True, text=True, timeout=30)
+    assert done.stdout == pane, done.stderr

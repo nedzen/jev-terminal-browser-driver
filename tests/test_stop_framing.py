@@ -13,8 +13,8 @@ pin the threshold behaviour that framing is supposed to move, and pin the
 provenance of the recordings so a prompt edit forces a re-measurement.
 """
 
-from jev_driver.drive_agent import _top_operation
-from jev_driver.model import QUESTION_SPEC_HASH
+from jev_driver.gates import _top_operation
+from jev_driver.model_wire import QUESTION_SPEC_HASH
 from jev_driver.questions import NEXT_ACTION
 from jev_driver.readiness import DONE_MIN, done_acceptable, done_probability, page_is_shell
 

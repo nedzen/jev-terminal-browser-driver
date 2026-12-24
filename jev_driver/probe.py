@@ -69,42 +69,13 @@ def without_counts(value):
     return _COUNTS.sub("#", value) if isinstance(value, str) else value
 
 
-# Driver-authored fragment param from `_unique_url` (whole parameter only).
-_JEV_MARKER_RE = re.compile(r"jev=\d+")
-
-
-def _same_marker(stored, current) -> bool:
-    """True when two MARKER readings match after stripping the driver nonce."""
-    if not isinstance(stored, list) or not isinstance(current, list):
-        return stored == current
-    if len(stored) != len(current) or len(stored) < 2:
-        return stored == current
-    return _same_href(stored[1], current[1]) and stored[:1] == current[:1] and stored[2:] == current[2:]
-
-
-def _strip_jev_marker(href):
-    """URL with the driver's ``#jev=<nonce>`` fragment parameter removed."""
-    if not isinstance(href, str):
-        return href
-    base, sep, fragment = href.partition("#")
-    if not sep or not fragment:
-        return href
-    kept = [part for part in fragment.split("&") if not _JEV_MARKER_RE.fullmatch(part)]
-    return f"{base}#{'&'.join(kept)}" if kept else base
-
-
-def _same_href(stored, current) -> bool:
-    """Two hrefs are the same place, ignoring the driver's own nonce fragment."""
-    return _strip_jev_marker(stored) == _strip_jev_marker(current)
-
-
 def _same_document(page: dict, current) -> bool:
     stored = page.get("page_key")
     if not isinstance(current, list) or len(current) < 2:
         return False
     if not isinstance(stored, list) or len(stored) < 2:
-        return _same_href(current[1], page.get("url"))
-    return current[0] == stored[0] and _same_href(current[1], stored[1])
+        return current[1] == page.get("url")
+    return current[0] == stored[0] and current[1] == stored[1]
 
 
 def _same_target(page: dict, node: int, current) -> bool:
@@ -120,8 +91,9 @@ def _same_target(page: dict, node: int, current) -> bool:
     return [without_counts(item) for item in guard] == [without_counts(item) for item in stored]
 
 
-def _probe_expression(node: int) -> str:
-    """Read-only probe expression for one node (bits + optional telemetry).
+def _probe_expression(node: int, *, uncover: bool = False) -> str:
+    """Probe expression for one node (bits + optional telemetry). Read-only, unless
+    ``uncover`` first scrolls the node mid-window, out from under a sticky bar.
 
     ``inView`` is telemetry only — the executor scrolls before hit-testing. The
     hit-test asks the page's topmost element under the point, through the driver's
@@ -132,7 +104,8 @@ def _probe_expression(node: int) -> str:
         "(() => { const c=window.__jevFast, e=c?c.nodes.get("
         f"{node}"
         "):null; if (!c) return null; "
-        "const g=c.guard(e), attached=!!(e&&e.isConnected), "
+        + ("e?.scrollIntoView?.({block:'center',inline:'nearest',behavior:'instant'}); " if uncover else "")
+        + "const g=c.guard(e), attached=!!(e&&e.isConnected), "
         "r=attached?e.getBoundingClientRect():{x:0,y:0,width:0,height:0}, "
         "x=r.x+r.width/2, y=r.y+r.height/2, "
         "boxed=!!(r.width&&r.height), "

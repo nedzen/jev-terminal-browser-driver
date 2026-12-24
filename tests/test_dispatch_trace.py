@@ -9,7 +9,8 @@ event carries them into the run log.
 from unittest.mock import Mock
 
 from jev_driver import browser as browser_module
-from jev_driver.browser import Browser, browser_operation
+from jev_driver.browser import Browser
+from jev_driver.ops import browser_operation
 
 TRACE = {
     "x": 853,
@@ -53,6 +54,7 @@ def test_the_act_event_carries_the_dispatch_trace(monkeypatch):
         "browser_operation",
         Mock(return_value={"executed": "e8", "via": "pointer", "dispatch": TRACE["dispatch"]}),
     )
+    monkeypatch.setattr(browser_module, "_page_targets", set)
     browser = Browser.__new__(Browser)
     browser.session = "session"
     browser.after_input = None

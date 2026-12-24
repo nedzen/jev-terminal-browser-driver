@@ -6,7 +6,7 @@ rule. No browser, no network, no paid call.
 """
 
 from jev_driver import model
-from jev_driver.browser import _offer_enter
+from jev_driver.ops import _offer_enter
 from jev_driver.questions import NEXT_ACTION
 
 SEARCH = {"id": "s1", "kind": "fill", "node": 1, "role": "searchbox", "label": "Search", "value": ""}

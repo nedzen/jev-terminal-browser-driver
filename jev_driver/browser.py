@@ -1,88 +1,49 @@
-"""Observed actions through terminal-browser CDP; one session, no per-step subprocess.
+"""One attached tab: observe it, check a decision is still current, act on it.
 
-Split across four modules: `lease.py` owns the tab lease and last-page memory,
-`probe.py` owns fingerprinting and the read-only freshness probe, `ops.py` owns
-the CDP-level read/act executor, and this module keeps the `Browser` class plus
-everything a `Browser` method calls as a module-level name — imported here so a
-test that monkeypatches `jev_driver.browser.X` still reaches the call site inside
-a `Browser` method. Pure helpers and constants are re-exported for import
-convenience; `jev_driver.lease` is the source of truth for the mutable lease
-state (`LAST_CONTINUITY`, `LAST_PAGE_PATH`, `HUD_STATE_PATH`).
+`probe.py` owns fingerprints and the freshness probe, `ops.py` the CDP-level read and
+input, `settle.py` navigation and waiting, `hud.py` the overlay.
 """
 
 import json
 import time
 from pathlib import Path
 
-from . import lease
-from .cdp import cdp, connect, list_browsers  # noqa: F401 — re-exported
-
-# Re-exported on purpose: a Browser method reads each of these names from this
-# module, so a test patching `jev_driver.browser.X` reaches the call site.
-from .hud import HUD_JS, HudPaint  # noqa: F401 — re-exported with the painter
-from .lease import (  # noqa: F401
-    LAST_PAGE_KEYS,
-    LEASE,
-    PROVENANCE_KEY,
-    _attach,
-    _get_targets,
-    _is_ephemeral_url,
-    _json_pages,
-    _load_last_page,
-    _log_continuity,
-    _netloc_id,
-    _open_owned_tab,
-    _target_ok,
-    _unique_url,
-    adoptable_page,
-    find_continuable_page,
-    hud_open,
-    remember_page,
-    save_hud_open,
-    set_lease,
-)
+from .cdp import cdp
+from .discover import list_browsers
+from .hud import HudPaint
 from .ops import _offer_enter, browser_operation
-from .probe import (  # noqa: F401
-    PROBE_REASONS,
-    PROBE_RETRIES,
-    _clickable,
-    _probe_expression,
-    _probe_flags,
-    _probe_reason,
-    _probe_telemetry,
-    _same_document,
-    _same_href,
-    _same_marker,
-    _same_target,
-    _strip_jev_marker,
-    fingerprint,
-    without_counts,
-)
+from .probe import PROBE_RETRIES, _probe_expression, _probe_reason, _probe_telemetry, _same_document
 from .readiness import page_is_shell
 from .runlog import write_event
-from .settle import SETTLE_JS, PageSettle, StalePage  # noqa: F401 — re-exported
+from .settle import PageSettle, StalePage
+from .tabs import remember_owned
 
 READ_STATE = Path(__file__).with_name("snapshot.js").read_text()
 MARKER = f"(() => {{ const state={READ_STATE}; return state?.marker ?? null; }})()"
 
 
-# An SPA paints a shell and hydrates later, so `readyState: complete` is not proof
-# the app rendered. Measured on x.com/explore: body text goes 71 -> 85 -> 128 -> 871
-# -> 1181 over ~2s and then stops, while a read fired at `complete` sees 71 and
-# returns zero articles with no error at all. Wait for the text to stop moving:
-# bounded, and it needs some text before calling the page settled.
-def __getattr__(name):
-    """Forward reads of lease's rebound globals, so `browser.X` always sees the live value.
+NEW_TAB_WAIT_S = 2.0
 
-    `LEASE` is a dict mutated in place, so the import above already shares one
-    object with `lease.LEASE`. These four are reassigned with `=` instead (plain
-    module globals, not containers), so a `from .lease import X` above would copy
-    the value at import time and go stale the moment `lease.X` is reassigned —
-    by production code (`LAST_CONTINUITY`) or by a test's `monkeypatch.setattr`.
-    """
-    if name in {"LAST_CONTINUITY", "LAST_PAGE_PATH", "HUD_STATE_PATH", "LAST_PAGE_TTL_S"}:
-        return getattr(lease, name)
-    raise AttributeError(name)
+
+def _page_targets() -> set:
+    return {t["targetId"] for t in cdp("Target.getTargets").get("targetInfos") or [] if t.get("type") == "page"}
+
+
+def _same_browser(target: str, opened: set) -> set:
+    """The tabs of `opened` that sit in `target`'s browser. Every pane shares one CDP
+    endpoint, so another agent's new tab shows up here too."""
+    for browser in list_browsers():
+        ids = {tab.get("targetId") for tab in browser.get("tabs") or []}
+        if target in ids:
+            return opened & ids
+    return opened  # an explicit CDP endpoint, which terminal-browser does not list
+
+
+def _detach(session):
+    try:
+        cdp("Target.detachFromTarget", sessionId=session)
+    except RuntimeError:
+        pass
 
 
 class Browser(HudPaint, PageSettle):
@@ -91,57 +52,53 @@ class Browser(HudPaint, PageSettle):
     HYDRATE_SHELL_ROUNDS = 8
     HYDRATE_SLEEP_S = 0.4
     sleep = staticmethod(time.sleep)
+    _short_page: str | None = None
     # Why the last fresh() call said no. Written by fresh(), read by act() for telemetry.
     _fresh_reason = None
     # The same call's diagnostic half. Last attempt wins: a probe that ends on
     # "not_actionable" is the one whose numbers explain it.
     _probe_detail: dict = {}
 
-    def __init__(self, url):
-        connect()
-        self.owned = False
-        self.target = None
-        self.session = None
+    def __init__(self, tab):
+        """Attach to a `tabs.Tab`, and navigate it when the tab says so."""
         self.debug = False
         self._needs_hydrate = True
-        if LEASE["tab"] == "target":
-            target_id = LEASE["target_id"]
-            if not target_id:
-                raise ValueError("Lease tab=target requires target_id")
-            info = next((t for t in _get_targets() if t["targetId"] == target_id), None)
-            if info is None:
-                page = next((p for p in _json_pages() if p.get("id") == target_id), None)
-                if page:
-                    info = {
-                        "targetId": target_id,
-                        "type": page.get("type") or "page",
-                        "url": page.get("url") or "",
-                    }
-            if info is None:
-                raise RuntimeError(f"CDP target {target_id} not found")
-            if not _target_ok(info, allow_denylist=True):
-                raise RuntimeError(f"Refusing to attach to target type/url {info.get('type')} {info.get('url')}")
-            self.target = target_id
-            self.owned = False
-            self.session = _attach(self.target)
-            if LEASE["navigate"]:
-                self._keep_hud_toggle()
-                self._navigate(url)
-        else:
-            self.target, self.owned = _open_owned_tab(url)
-            self.session = _attach(self.target)
-            if LEASE["create_fallback"] and LEASE["navigate"]:
-                self._navigate(url)
+        self._attach(tab.target_id)
+        # A page that failed to load keeps its address in the tab list, so it looks open.
+        if tab.navigate or str(self.evaluate("location.href")).startswith("chrome-error:"):
+            self._keep_hud_toggle()
+            self._navigate(tab.url)
         self.call("Emulation.setFocusEmulationEnabled", enabled=True)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             if self.evaluate("document.readyState") == "complete":
                 break
             time.sleep(0.02)
-        try:
-            remember_page(self.target, self.evaluate("location.href") or url)
-        except StalePage:
-            remember_page(self.target, url)
+
+    def _attach(self, target_id):
+        self.target = target_id
+        self.session = cdp("Target.attachToTarget", targetId=target_id, flatten=True)["sessionId"]
+        self._hud_installed = False
+
+    def _follow_new_tab(self, before, expected):
+        """Move to the tab our own click opened. Only a click calls this, so a tab the
+        user opens meanwhile is left to them."""
+        deadline = time.monotonic() + (NEW_TAB_WAIT_S if expected else 0)
+        while True:
+            opened = _page_targets() - before
+            opened = opened and _same_browser(self.target, opened)
+            if opened:
+                old, target = self.session, opened.pop()
+                self._attach(target)
+                remember_owned(target)
+                self.call("Emulation.setFocusEmulationEnabled", enabled=True)
+                self._settle()
+                self._needs_hydrate = True
+                _detach(old)
+                return
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.05)
 
     def call(self, method, **params):
         return cdp(method, session_id=self.session, **params)
@@ -195,6 +152,8 @@ class Browser(HudPaint, PageSettle):
                 )
             except RuntimeError:
                 pass
+            if action["kind"] == "click":
+                self._follow_new_tab(self._tabs_before_click, self._click_opens_tab)
         # A click can start a full page load. Give the next document time to exist.
         deadline = time.monotonic() + 10
         attempt = 0
@@ -224,9 +183,12 @@ class Browser(HudPaint, PageSettle):
             page = self._observe_once(screenshot)
             text = page.get("text") or ""
             n_actions = len(page.get("actions") or [])
-            if page_is_shell(text):
+            if page_is_shell(text) and not (self._short_page and page.get("url") == self._short_page):
                 limit = max(limit, int(self.HYDRATE_SHELL_ROUNDS))
                 if rounds >= limit:
+                    # Still only short labels after the full wait: that is the page, not a
+                    # loading shell. Do not wait again after every action on it.
+                    self._short_page = page.get("url")
                     return page
                 prev_len = len(text)
                 if self.HYDRATE_SLEEP_S:
@@ -259,18 +221,18 @@ class Browser(HudPaint, PageSettle):
             current = self.evaluate("(() => [performance.timeOrigin, location.href])()")
             self._fresh_reason = "ok" if _same_document(page, current) else "target_changed"
             return self._fresh_reason == "ok"
-        self._fresh_reason = "ok" if _same_marker(page["marker"], self.evaluate(MARKER)) else "target_changed"
+        self._fresh_reason = "ok" if page["marker"] == self.evaluate(MARKER) else "target_changed"
         return self._fresh_reason == "ok"
 
     def _probe_target(self, kind, page, node, *, reprobe=True) -> str:
         """Probe until actionable (or detached). ``reprobe=False`` skips the settle window."""
-        expression = _probe_expression(node)
         reason = "target_changed"
         attempts = len(PROBE_RETRIES) if reprobe else 0
         for attempt in range(attempts + 1):
             if attempt:
                 self.sleep(PROBE_RETRIES[attempt - 1])
-            current = self.evaluate(expression)
+            covered = reason == "not_actionable" and kind != "fill"
+            current = self.evaluate(_probe_expression(node, uncover=covered))
             self._probe_detail = _probe_telemetry(current)
             reason = _probe_reason(kind, page, node, current)
             if reason in {"ok", "target_detached"}:
@@ -310,6 +272,8 @@ class Browser(HudPaint, PageSettle):
             raise StalePage(message)
         if action["kind"] == "wait":
             time.sleep(0.1)
+        if action["kind"] == "click":
+            self._tabs_before_click = _page_targets()
         result = browser_operation({"operation": "act", "session": self.session, "action": action, "text": text})
         write_event(
             {
@@ -324,6 +288,8 @@ class Browser(HudPaint, PageSettle):
                 "dispatch": (result or {}).get("dispatch") if isinstance(result, dict) else None,
             }
         )
+        dispatch = result.get("dispatch") if isinstance(result, dict) else None
+        self._click_opens_tab = bool(dispatch and dispatch.get("newTab"))
         self.after_input = action if action["kind"] != "wait" else None
         if action["kind"] in {"click", "select", "fill"}:
             self._needs_hydrate = True
@@ -332,9 +298,6 @@ class Browser(HudPaint, PageSettle):
     def close(self):
         # Detach only — closing a TUI tab destroys Electron webContents under PageHost.
         if self.session:
-            try:
-                cdp("Target.detachFromTarget", sessionId=self.session)
-            except RuntimeError:
-                pass
+            _detach(self.session)
         self.target = None
         self.session = None

@@ -1,4 +1,4 @@
-"""The run-log record: declared once in plugin/core/trace.py.
+"""The run-log record: declared once in jev_driver/trace.py.
 
 The migration's contract is that the record is byte-identical to the dict
 literal cli.trace_fields used to build, so most of this file pins observable
@@ -10,13 +10,10 @@ agent result.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 
-from jev_driver import cli
-from plugin.core import trace
-from plugin.core.trace import TRACE_FIELDS, TraceField, build_trace_record, trace_kind
+from jev_driver import trace
+from jev_driver.trace import TRACE_FIELDS, TraceField, build_trace_record, trace_kind
 
 DECISION = {
     "operation": "CLICK",
@@ -101,7 +98,7 @@ def test_page_text_is_capped_at_the_log_limit_not_the_row_limit():
     """The row keeps PAGE_TEXT_LIMIT (2000) for the agent; the log keeps its own
     1500. Two limits, two reasons, both declared — not one literal reused."""
     assert trace.TRACE_PAGE_TEXT == 1500
-    from plugin.core.result import PAGE_TEXT_LIMIT
+    from jev_driver.result import PAGE_TEXT_LIMIT
 
     assert trace.TRACE_PAGE_TEXT != PAGE_TEXT_LIMIT
     record = build_trace_record({"status": "blocked", "page_text": "z" * 4000}, {}, goal="G")
@@ -169,50 +166,6 @@ def test_target_labels_come_from_the_decisions_own_criteria():
     record = build_trace_record({}, DECISION, goal="G")
     assert [item["name"] for item in record["ranked_targets"]] == ["Widget", "3", "Other"]
     assert [item["p"] for item in record["ranked_targets"]] == [0.55, 0.25, 0.2]
-
-
-def test_cli_delegates_to_the_shared_builder(monkeypatch):
-    """One assembly path for the record, the way tick rows already have one."""
-    seen = []
-    real = cli.build_trace_record
-
-    def spy(rec, decision, *, goal):
-        seen.append((dict(rec), dict(decision), goal))
-        return real(rec, decision, goal=goal)
-
-    monkeypatch.setattr(cli, "build_trace_record", spy)
-    rec = {"status": "done", "url": "u"}
-    cli.trace_fields(_snap(), rec, goal="Click the Widget link")
-    assert len(seen) == 1
-    assert seen[0][0] == rec
-    assert seen[0][1]["operation"] == "CLICK"
-    assert seen[0][2] == "Click the Widget link"
-
-
-def test_cli_passes_the_last_decision_not_the_first():
-    """A run's final state is explained by the decision that ended it."""
-    earlier = {"operation_probabilities": {"CLICK": 0.9}}
-    latest = {"operation_probabilities": {"DONE": 0.8}}
-    fields = cli.trace_fields(_snap([earlier, latest]), {"status": "done", "url": "u"}, goal="G")
-    assert fields["ranked_ops"][0]["name"] == "DONE"
-
-
-def test_the_round_trip_from_tick_row_to_log_record_is_lossless():
-    """A real tick row, built by the tick builder, must fill the record without
-    the record reaching back into the snapshot for the same facts."""
-    snap = {
-        "status": "blocked",
-        "page": {"url": "https://example.test/", "text": "Home", "omitted_actions": 37},
-        "history": [{"action": "Widget", "operation": "CLICK", "page_changed": False}],
-        "decisions": [DECISION],
-    }
-    row = cli.tick_record(snap)
-    fields = cli.trace_fields(snap, row, goal="Click the Widget link")
-    for key in ("status", "url", "last_action", "why", "reason", "degenerate"):
-        assert fields[key] == row.get(key), key
-    assert fields["page_text"] == row["page_text"]
-    # json-serializable without a custom encoder: the log's own writer relies on it.
-    json.dumps(fields)
 
 
 @pytest.mark.parametrize("status,error", [("ready", None), ("done", None), ("blocked", None), ("ready", "x")])

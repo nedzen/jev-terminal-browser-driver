@@ -15,15 +15,8 @@ does it. No browser, no live drive, no clicks.
 import pytest
 from frozen_pages import OBSERVED, WITH_CRITERIA
 
-from jev_driver.browser import (
-    PROBE_REASONS,
-    Browser,
-    _clickable,
-    _probe_expression,
-    _probe_flags,
-    _probe_reason,
-    _probe_telemetry,
-)
+from jev_driver.browser import Browser
+from jev_driver.probe import PROBE_REASONS, _clickable, _probe_expression, _probe_flags, _probe_reason, _probe_telemetry
 
 # The frozen 21:30-era probe answer: a clean, clickable link.
 GOOD = [True, True, True, True, True]
@@ -322,7 +315,6 @@ def test_the_click_retry_actually_asks_for_the_single_probe():
     agent._clicked = []
     agent._would_undo = lambda action, page: False
     agent._time_budget_spent = lambda: False
-    agent.screenshots = False
     agent._retry_click(WITH_CRITERIA)
     assert browser.reprobe_flags == [False]
 

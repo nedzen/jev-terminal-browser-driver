@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from jev_driver.browser import _probe_expression
+from jev_driver.probe import _probe_expression
 
 # The frozen probe answer these tests were written against (same shape as
 # test_geometry_probe.py): pageKey, guard, and the five verdict flags.

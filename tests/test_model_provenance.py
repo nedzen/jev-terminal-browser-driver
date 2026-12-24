@@ -9,7 +9,7 @@ import hashlib
 import pytest
 from model_requests import CLICK_ONE, CLICK_TWO, FILL, GOAL, MIXED_PAGE, SOLE_PAGE, choice, page
 
-from jev_driver import model
+from jev_driver import model, model_wire
 from jev_driver.questions import NEXT_ACTION, TARGET, TEXT_VALUE
 
 
@@ -49,7 +49,7 @@ def test_hash_pins_the_named_prompt_encoding():
     prompts = (NEXT_ACTION, TARGET, TEXT_VALUE)
     blob = "".join(f"{name}\x1f{prompt}\x1e" for name, prompt in zip(names, prompts))
     expected = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
-    assert model.QUESTION_SPEC_HASH == expected
+    assert model_wire.QUESTION_SPEC_HASH == expected
     # Names are part of the digest: two questions cannot be swapped into one
     # another's slot without the hash noticing.
     swapped = "".join(f"{name}\x1f{prompt}\x1e" for name, prompt in zip(names, ("TARGET", "NEXT_ACTION", "TEXT_VALUE")))
@@ -57,8 +57,8 @@ def test_hash_pins_the_named_prompt_encoding():
 
 
 def test_hash_is_stable_and_tracks_each_prompt():
-    baseline = model.question_spec_hash([NEXT_ACTION, TARGET, TEXT_VALUE])
-    assert baseline == model.QUESTION_SPEC_HASH
+    baseline = model_wire.question_spec_hash([NEXT_ACTION, TARGET, TEXT_VALUE])
+    assert baseline == model_wire.QUESTION_SPEC_HASH
     for changed in (
         [NEXT_ACTION + " Extra rule.", TARGET, TEXT_VALUE],
         [NEXT_ACTION, TARGET + " Extra rule.", TEXT_VALUE],
@@ -66,12 +66,12 @@ def test_hash_is_stable_and_tracks_each_prompt():
         # A swap must not hash like the original: names are part of the digest.
         [TARGET, NEXT_ACTION, TEXT_VALUE],
     ):
-        assert model.question_spec_hash(changed) != baseline
+        assert model_wire.question_spec_hash(changed) != baseline
 
 
 def test_hash_rejects_a_wrong_number_of_prompts():
     with pytest.raises(ValueError, match="3 prompts"):
-        model.question_spec_hash([NEXT_ACTION, TARGET])
+        model_wire.question_spec_hash([NEXT_ACTION, TARGET])
 
 
 def test_every_decision_carries_model_backend_and_prompt_provenance(monkeypatch):
@@ -84,7 +84,7 @@ def test_every_decision_carries_model_backend_and_prompt_provenance(monkeypatch)
     assert decision["backend"] == "typesafe"
     assert decision["decision_source"] == "mixed"
     assert decision["calibration_surface"] == "typesafe_cloud"
-    assert decision["question_spec_hash"] == model.QUESTION_SPEC_HASH
+    assert decision["question_spec_hash"] == model_wire.QUESTION_SPEC_HASH
     assert decision["model"] == "jev-test"
     # No version reported means unknown, never inferred from the model name.
     assert decision["model_version"] is None

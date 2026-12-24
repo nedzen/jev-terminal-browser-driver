@@ -15,83 +15,54 @@ your terminal). Decisions come from
 [Jev](https://docs.typesafe.ai/introduction) (TypeSafe): cheap typed choices
 instead of screenshots or huge a11y dumps in the agent context.
 
-## Tools (`wwwdrive` MCP server)
+## Tools
 
-- **`drive`** — click, type, select, scroll until a goal is done. Returns
-  `status`, `actions`, `why`, `reason`, `page_text`.
-- **`read`** — same tab, no clicks. Outline or JSON via optional script;
-  `scrolls` for long pages.
-- **`status`** — can this machine drive? No browser, no spend.
+- **`drive`**: click, type, select and scroll until a goal is done. Returns `status`,
+  `page_text`, and `next`, which says what to do now.
+- **`read`**: the same tab, without clicks. Text and links, or JSON from your own script.
+  `scrolls` collects long or endless pages in one call; `save_to` writes a file.
 
-Schemas: [`plugin/__init__.py`](plugin/__init__.py).
+No skill is needed: the tool descriptions and results carry the instructions.
+
+The browser opens by itself beside the agent: a cmux pane, or a split or window of the
+terminal the agent runs in. An agent inside herdr gets it in the terminal around herdr,
+never in a herdr pane. It is always visible, so you can log in or take over.
 
 ## Install
 
-Needs: macOS/Linux, Python 3.12+, [uv](https://astral.sh/uv/) (or pipx),
-`terminal-browser` on PATH, a kitty-graphics terminal (kitty, ghostty, wezterm,
-tmux, cmux; not iTerm2/Terminal.app), `TYPESAFE_API_KEY`. OpenRouter key
-optional (typing only).
-
-Install the package — no checkout, no `--directory`:
+Needs macOS or Linux, Python 3.12+, [uv](https://astral.sh/uv/) (or pipx),
+`terminal-browser` on PATH, a terminal with kitty graphics (cmux, Ghostty, kitty,
+WezTerm), and `TYPESAFE_API_KEY`. An OpenRouter key is optional (typing only).
 
 ```bash
 uv tool install git+https://github.com/nedzen/jev-terminal-browser-driver
-# or: pipx install git+https://github.com/nedzen/jev-terminal-browser-driver
+wwwdrive check   # says what is missing
 ```
 
-Then point any MCP client at the console script:
+Register `wwwdrive-mcp` as a stdio MCP server and **set a 300 s tool timeout**: some
+clients give up after 5 to 30 s.
 
-```json
-{"command": "wwwdrive-mcp"}
-```
+| Client | How |
+|---|---|
+| Claude Code | `claude mcp add -s user wwwdrive -- wwwdrive-mcp` |
+| Hermes | `hermes mcp add wwwdrive --command wwwdrive-mcp`, then `timeout: 300` |
+| OpenCode | `"wwwdrive": {"type": "local", "command": ["wwwdrive-mcp"], "timeout": 300000}` |
+| omp | `"wwwdrive": {"command": "wwwdrive-mcp", "timeout": 300000, "env": {"WWWDRIVE_SURFACE": "${CMUX_SURFACE_ID:-}"}}` |
 
-Set `TYPESAFE_API_KEY` in the host environment. `WWWDRIVE_DEBUG=0` turns the
-overlay off. `wwwdrive` is the drive CLI; `wwwdrive-read` is the read CLI.
-
-Hermes:
-
-```bash
-hermes mcp add wwwdrive --command wwwdrive-mcp
-```
-
-### From a checkout (development)
-
-```bash
-git clone https://github.com/nedzen/jev-terminal-browser-driver
-cd jev-terminal-browser-driver
-uv sync
-```
-
-The checkout keeps the old registration working:
-`uv run --directory <repo> python scripts/mcp.py` (that file is now a shim over
-`jev_driver.mcp`).
-
-Optional Hermes native plugin:
-
-```bash
-./scripts/install_plugin.sh
-hermes plugins enable wwwdrive
-```
-
-Then **Plugins → wwwdrive**: TypeSafe key (required), OpenRouter key (typing),
-debug overlay (default on).
+From a checkout: `uv sync`, then use `<repo>/.venv/bin/wwwdrive-mcp`.
+`WWWDRIVE_DEBUG=0` turns the overlay off.
 
 ## CLI
 
+The same two verbs, for agents without MCP:
+
 ```bash
-export TYPESAFE_API_KEY=...
-wwwdrive --json --debug \
-  --url 'https://en.wikipedia.org/wiki/Main_Page' \
+wwwdrive drive --url https://en.wikipedia.org/ \
   --goal "Search for 'string trimmer' and open that article. Done when it is showing."
-
-wwwdrive-read --json --script "document.title"
+wwwdrive read --script "document.title"
 ```
 
-From a checkout, `uv run python scripts/drive.py …` and `scripts/read.py …`
-still work (both are shims).
-```
-
-Model DONE is a claim — check `final_url` / `page_text`.
+Model DONE is a claim: check `page_text`.
 
 ## Logs
 
@@ -104,7 +75,7 @@ live. Pre-1.0 `~/.cache/jev-driver/` is orphaned.
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | Layout, tick loop, gates |
 | [docs/decisions.md](docs/decisions.md) | Why the gates and boundaries look like this |
-| [docs/live-testing.md](docs/live-testing.md) | Offline + live S-batch, scoreboard lessons |
+| [docs/live-testing.md](docs/live-testing.md) | Lessons from past live runs |
 | [docs/known-issues.md](docs/known-issues.md) | Open faults and gotchas |
 | [docs/roadmap.md](docs/roadmap.md) | Open work |
 | [CHANGELOG.md](CHANGELOG.md) | User-facing versions |
@@ -112,7 +83,6 @@ live. Pre-1.0 `~/.cache/jev-driver/` is orphaned.
 
 ```bash
 uv run pytest              # product suite (default, offline)
-uv run pytest scripts/live # live-harness self-tests (only when touching the harness)
 uv run ruff check .
 ```
 

@@ -15,7 +15,7 @@ import json
 import pytest
 
 from jev_driver import model
-from jev_driver.browser import fingerprint
+from jev_driver.probe import fingerprint
 from jev_driver.questions import NEXT_ACTION, TARGET
 
 URL = "https://example.test/"

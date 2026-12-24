@@ -9,16 +9,8 @@ against recorded probe payloads, so the retry counts and the taxonomy are exact.
 import pytest
 
 from jev_driver import browser as browser_module
-from jev_driver.browser import (
-    MARKER,
-    PROBE_REASONS,
-    PROBE_RETRIES,
-    Browser,
-    StalePage,
-    _probe_expression,
-    _probe_reason,
-    _same_target,
-)
+from jev_driver.browser import MARKER, Browser, StalePage
+from jev_driver.probe import PROBE_REASONS, PROBE_RETRIES, _probe_expression, _probe_reason, _same_target
 
 KEY = [1.0, "https://x.com/home", 0, 0, 1200, 800, [[4, ""]]]
 GUARD = [7, "button", "8933 Likes. Like", None, None, None, None, False, None, None, None, None, "/p/1", "@a · 2m"]
@@ -144,11 +136,11 @@ def test_three_settles_then_stale():
     assert browser.slept == list(PROBE_RETRIES) == [0.1, 0.2, 0.3]
 
 
-def test_retry_repeats_one_read_only_probe():
-    """No re-snapshot, no action-list rebuild: every round is the same expression."""
+def test_a_covered_control_is_scrolled_clear_on_the_retry_only():
+    """No re-snapshot, no action-list rebuild, and the first look never moves the page."""
     browser = FakeBrowser([probe(hit=False), probe()])
     assert browser.fresh(page(), {"kind": "click", "node": 7}) is True
-    assert browser.expressions == [_probe_expression(7)] * 2
+    assert browser.expressions == [_probe_expression(7), _probe_expression(7, uncover=True)]
     for expression in browser.expressions:
         assert "__jevFast" in expression
         assert "TreeWalker" not in expression  # snapshot.js only

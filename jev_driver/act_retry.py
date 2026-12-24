@@ -224,7 +224,7 @@ def retry_fill(agent, decision: dict, label: str, *, field_text, field_context) 
             action = None
     if action is None:
         return None
-    state["page"] = browser.observe(screenshot=getattr(agent, "screenshots", False))
+    state["page"] = browser.observe(screenshot=False)
     history = state.setdefault("history", [])
     history.append(
         {
@@ -292,7 +292,7 @@ def retry_click(agent, decision: dict, label: str) -> dict | None:
             }
         )
         return None
-    state["page"] = browser.observe(screenshot=getattr(agent, "screenshots", False))
+    state["page"] = browser.observe(screenshot=False)
     remember_click(agent, action, page, state["page"].get("url"))
     history = state.setdefault("history", [])
     history.append(

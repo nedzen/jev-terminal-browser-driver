@@ -136,11 +136,11 @@ def browser_operation(request):
                 )
             return {"executed": action["id"], "via": "enter"}
         if kind == "scroll":
-            size = evaluate("({h: innerHeight, w: innerWidth})") or {}
+            size = evaluate("({h: innerHeight, w: innerWidth, pane: window.__jevFast?.pane?.()?.clientHeight})") or {}
             height = size.get("h") or 700
             width = size.get("w") or 1100
             sign = 1 if (action.get("delta") or 0) > 0 else -1
-            delta = sign * int(height * 0.8)
+            delta = sign * int(min(height, size.get("pane") or height) * 0.8)  # never past unseen content
             x, y = width / 2, height / 2
             call("Input.dispatchMouseEvent", type="mouseWheel", x=x, y=y, deltaX=0, deltaY=delta)
         elif kind != "wait":
@@ -177,7 +177,8 @@ def browser_operation(request):
               return {x,y,dispatch:{x:Math.round(x),y:Math.round(y),
                 scroll:{x:Math.round(scrollX),y:Math.round(scrollY)},
                 top:top?{tag:top.tagName,label:(top.innerText||'').replace(/\\s+/g,' ').trim().slice(0,60),
-                  href:anchor?anchor.href:null}:null}};
+                  href:anchor?anchor.href:null}:null,
+                newTab:!!anchor&&anchor.target==='_blank'}};
             })(""" + json.dumps(action) + ")")
             if target is None:
                 if kind == "select":

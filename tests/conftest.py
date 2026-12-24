@@ -1,59 +1,10 @@
-import importlib.util
 import subprocess
-from pathlib import Path
 
 import pytest
 
-from jev_driver import drive_agent, lease, runlog
-from jev_driver import preflight as pf
-from jev_driver.browser import StalePage, fingerprint
-from plugin import handler
-from plugin.core import env as core_env
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-@pytest.fixture()
-def home(monkeypatch, tmp_path):
-    """A fake checkout the handler can run from: scripts, fixture, its own log dir."""
-    (tmp_path / "scripts").mkdir()
-    (tmp_path / "scripts" / "drive.py").write_text("# drive\n")
-    (tmp_path / "scripts" / "read.py").write_text("# read\n")
-    (tmp_path / "fixtures").mkdir()
-    (tmp_path / "fixtures" / "click.html").write_text("<a>Widget</a>")
-    monkeypatch.setenv("WWWDRIVE_HOME", str(tmp_path))
-    # core.env owns the constant; the handler only re-exports it, so patching
-    # the handler's copy would leave the writer reading the real ~/.cache.
-    monkeypatch.setattr(core_env, "LOG_DIR", tmp_path / "logs")
-    return tmp_path
-
-
-class FakeProc:
-    """A finished subprocess double. `timeout=True` raises once, then answers."""
-
-    def __init__(self, stdout="", returncode=0, timeout=False, stderr=""):
-        self.stdout = stdout
-        self.stderr = stderr
-        self.returncode = returncode
-        self.timeout = timeout
-        self.pid = 4242
-        self.killed = False
-
-    def communicate(self, timeout=None):
-        if self.timeout:
-            self.timeout = False
-            raise subprocess.TimeoutExpired(cmd="drive", timeout=timeout)
-        return self.stdout, self.stderr
-
-    def poll(self):
-        return self.returncode
-
-    def terminate(self):
-        self.killed = True
-
-    def kill(self):
-        self.killed = True
-
+from jev_driver import discover, drive_agent, runlog, tabs
+from jev_driver.browser import StalePage
+from jev_driver.probe import fingerprint
 
 # Default control the agent-loop doubles expose unless a test overrides `actions`.
 DEFAULT_FAKE_ACTION = {
@@ -66,40 +17,32 @@ DEFAULT_FAKE_ACTION = {
 }
 
 
-@pytest.fixture()
-def load_mcp():
-    """Execute the packaged `jev_driver/mcp.py` under a module name the caller picks.
-
-    The server moved out of scripts/ so an installed wheel can serve it; the
-    shim at scripts/mcp.py only delegates. Loading the package file keeps each
-    test's server module fresh, which a plain import would not.
-    """
-
-    def _load(name):
-        spec = importlib.util.spec_from_file_location(name, ROOT / "jev_driver" / "mcp.py")
-        assert spec and spec.loader
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-
-    return _load
-
-
 @pytest.fixture(autouse=True)
 def isolated_state(monkeypatch, tmp_path):
-    """Tests must never touch the user's real run log or remembered tab.
+    """No test touches the user's log, tabs or terminal.
 
-    Patches both runlog paths and plugin handler LOG_DIR: log_handler_event
-    writes through core_env.LOG_DIR, and patching only the handler re-export
-    left the real ~/.cache/wwwdrive open.
+    A suite that "only" missed one mock used to open real cmux panes and fill the real
+    log. Spawning the programs that open things now fails the test instead.
     """
-    log_dir = tmp_path / "run-log"
-    monkeypatch.setattr(runlog, "LOG_DIR", log_dir)
-    monkeypatch.setattr(runlog, "JSONL_PATH", log_dir / "drive.jsonl")
-    monkeypatch.setattr(runlog, "TEXT_PATH", log_dir / "drive.log")
-    monkeypatch.setattr(lease, "LAST_PAGE_PATH", log_dir / "last-page.json")
-    monkeypatch.setattr(lease, "HUD_STATE_PATH", log_dir / "hud.json")
-    monkeypatch.setattr(core_env, "LOG_DIR", log_dir)
+    state = tmp_path / "run-log"
+    monkeypatch.setattr(runlog, "LOG_DIR", state)
+    monkeypatch.setattr(runlog, "JSONL_PATH", state / "drive.jsonl")
+    monkeypatch.setattr(runlog, "TEXT_PATH", state / "drive.log")
+    monkeypatch.setattr(tabs, "STATE_DIR", state)
+    monkeypatch.setattr(tabs, "OWNED_PATH", state / "tabs.json")
+    monkeypatch.setattr(tabs, "HUD_STATE_PATH", state / "hud.json")
+    monkeypatch.setattr(discover, "BROWSERS_PATH", state / "browsers.json")
+    monkeypatch.setattr(discover, "LAST", None)
+    real = subprocess.Popen
+
+    class GuardedPopen(real):
+        def __init__(self, argv, *args, **kwargs):
+            program = str(argv if isinstance(argv, str) else argv[0]).rsplit("/", 1)[-1]
+            if program in {"cmux", "herdr", "open", "terminal-browser", "ghostty", "kitty", "wezterm"}:
+                pytest.fail(f"a test tried to run the real {program}")
+            super().__init__(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", GuardedPopen)
 
 
 class Clock:
@@ -285,32 +228,4 @@ def blocked_agent(page=None, history=None):
     agent._degenerate_streak = 0
     agent._looked = drive_agent.DriveAgent.LOOK_SCROLLS
     agent._clicked = []
-    agent.screenshots = False
     return agent
-
-
-PREFLIGHT_KEY_VARS = ("DECISION_GATE_API_KEY", "TYPESAFE_API_KEY", "OPENROUTER_API_KEY")
-
-
-@pytest.fixture()
-def mcp_mod(load_mcp):
-    """A freshly loaded copy of the packaged MCP server."""
-    return load_mcp("wwwdrive_mcp_preflight")
-
-
-@pytest.fixture()
-def clean_env(monkeypatch, tmp_path):
-    """No ambient key, no ambient checkout, no ambient binary on PATH.
-
-    Preflight reads real PATH and the real home directory, so a developer machine
-    that happens to have terminal-browser and uv installed would otherwise decide
-    these tests. Empty the PATH and point HOME at tmp_path instead; tests that
-    want a binary put one there. Apply with `pytestmark = pytest.mark.usefixtures`.
-    """
-    for var in PREFLIGHT_KEY_VARS + ("HERMES_HOME", "WWWDRIVE_HOME", "JEV_DRIVER_HOME", "TERMINAL_BROWSER"):
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))  # a directory that does not exist
-    monkeypatch.setattr(pf.Path, "home", classmethod(lambda cls: tmp_path))
-    monkeypatch.setattr(handler, "LOG_DIR", tmp_path / "logs")
-    return tmp_path

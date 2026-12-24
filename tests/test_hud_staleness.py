@@ -12,9 +12,7 @@ while a hundred reads ran behind it:
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
-from jev_driver import read_cli
 from jev_driver.browser import Browser
 
 PAINT_PREFIX = "window.__jevHudPaint("
@@ -72,9 +70,9 @@ def test_a_paint_saves_the_panel_state_the_page_ended_up_with(tmp_path, monkeypa
     hud.js lets the live value win, so a paint reports it back and the file follows —
     a collapse the human made is remembered instead of being overwritten by the next
     paint's default. Without this the two disagree until the next navigation."""
-    from jev_driver import lease
+    from jev_driver import tabs
 
-    monkeypatch.setattr(lease, "HUD_STATE_PATH", tmp_path / "hud.json")
+    monkeypatch.setattr(tabs, "HUD_STATE_PATH", tmp_path / "hud.json")
     browser = Browser.__new__(Browser)
     browser.debug = True
     browser.session = "session"
@@ -83,63 +81,4 @@ def test_a_paint_saves_the_panel_state_the_page_ended_up_with(tmp_path, monkeypa
 
     browser.paint_hud({"goal": "Read the page"})
 
-    assert lease.hud_open() is False
-
-
-def _read_cli_fakes(monkeypatch, painted, *, result=None, raises=None):
-    """Drive read_cli.main() with the browser replaced, so paints are observable."""
-
-    class PanelBrowser:
-        def __init__(self, url):
-            self.url = url
-            self.debug = False
-
-        def restore_hud(self):
-            painted.append({"restored": True})
-
-        def paint_hud(self, payload):
-            painted.append(payload)
-
-    def fake_read_page(browser, script, scrolls):
-        if raises is not None:
-            raise raises
-        return dict(result)
-
-    monkeypatch.setattr(read_cli, "discover", lambda **kw: SimpleNamespace(ws_url="ws://fake", source="fake"))
-    monkeypatch.setattr(read_cli, "connect", lambda ws_url: None)
-    monkeypatch.setattr(read_cli, "continuable_or_adopted", lambda: (None, None))
-    monkeypatch.setattr(read_cli, "Browser", PanelBrowser)
-    monkeypatch.setattr(read_cli, "read_page", fake_read_page)
-
-
-def test_a_read_paints_the_page_it_touched_before_and_after(monkeypatch):
-    """A read is not a decision, but it is work: the panel has to show it."""
-    painted = []
-    _read_cli_fakes(
-        monkeypatch,
-        painted,
-        result={"success": True, "url": "https://example.test/profile", "outline": [{"text": "a"}]},
-    )
-
-    assert read_cli.main(["--url", "https://example.test/profile", "--scrolls", "2", "--debug"]) == 0
-
-    states = [p for p in painted if "status" in p]
-    assert [p["status"] for p in states] == ["reading", "read"]
-    assert painted[0] == {"restored": True}  # the old panel is re-shown first
-    assert states[-1]["url"] == "https://example.test/profile"
-    assert states[-1]["operation"] == "READ"
-    assert states[-1]["confidence"] is None, "a read invented a confidence"
-    assert "no decision" in states[-1]["why"]
-    assert states[0]["url"] == "https://example.test/profile"
-
-
-def test_a_failed_read_paints_blocked_with_the_reason(monkeypatch):
-    """The panel must not keep showing the last good read when this one blew up."""
-    painted = []
-    _read_cli_fakes(monkeypatch, painted, raises=RuntimeError("stale document"))
-
-    assert read_cli.main(["--url", "https://example.test/profile", "--debug"]) == 1
-
-    states = [p for p in painted if "status" in p]
-    assert [p["status"] for p in states] == ["reading", "blocked"]
-    assert "stale document" in states[-1]["reason"]
+    assert tabs.hud_open() is False

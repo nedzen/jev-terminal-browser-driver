@@ -32,7 +32,7 @@ equivalence; do not optimize raw Jev spend; any sequence/end-state delta = rever
 
 ## Accepted direction / parked
 
-- Hermes plugin stays a thin adapter over the MCP subprocess (do not invert).
+- [x] One MCP server and one CLI for every agent; Hermes plugin and skill removed (D15).
 - Parallel multi-drive MCP: **parked**.
 - Step-session API, candidate paging, UPLOAD_FILE: deferred.
 - In-process MCP, Ego backend, removing cloud-env: **rejected**.

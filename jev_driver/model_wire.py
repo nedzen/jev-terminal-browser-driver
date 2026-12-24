@@ -151,6 +151,14 @@ def sole_candidate_answer(candidates):
     return {"choice": index, "confidence": 1.0, "probabilities": {index: 1.0}}
 
 
+class MissingValue(ValueError):
+    """The field needs something only the user knows."""
+
+
+class LeaveBlank(ValueError):
+    """The goal wants this field empty. Not a failure: go on with the other fields."""
+
+
 class _PermanentError(ValueError):
     """Deterministic field_text failure — do not retry."""
 

@@ -1,4 +1,4 @@
-"""deny_names: the plugin's denylist, from schema to the action space.
+"""deny_names: the denylist, from flag to the action space.
 
 No Hermes, no browser, no paid call.
 """
@@ -7,11 +7,8 @@ import json
 from unittest.mock import Mock
 
 import pytest
-from conftest import FakeProc
 
-import plugin
 from jev_driver import cli, model
-from plugin import handler
 
 
 def page():
@@ -35,66 +32,6 @@ def page():
 def no_denylist(monkeypatch):
     """Every test starts with an empty denylist and leaves the module global as it found it."""
     monkeypatch.setattr(model, "DENY_NAMES", ())
-
-
-def test_drive_schema_offers_deny_names_as_an_optional_regex_list():
-    prop = plugin.SCHEMA["parameters"]["properties"]["deny_names"]
-    assert prop["type"] == "array"
-    assert prop["items"] == {"type": "string"}
-    assert "deny_names" not in plugin.SCHEMA["parameters"]["required"]
-    # read never drives, so it never offers a denylist.
-    assert "deny_names" not in plugin.READ_SCHEMA["parameters"]["properties"]
-    # The knob is discoverable: tool_search reads the description, not the schema.
-    assert "deny_names" in plugin.DESCRIPTION
-
-
-def test_valid_patterns_reach_the_driver_argv(home):
-    captured = {}
-
-    def popen(argv, **kwargs):
-        captured["argv"] = argv
-        return FakeProc(stdout=json.dumps({"status": "done", "url": "x"}), returncode=0)
-
-    handler.run_drive({"goal": "g", "deny_names": ["^Follow", "log ?out"]}, popen=popen)
-    argv = captured["argv"]
-    assert [argv[i + 1] for i, token in enumerate(argv) if token == "--deny-name"] == ["^Follow", "log ?out"]
-
-
-def test_no_denylist_adds_no_flags(home):
-    captured = {}
-
-    def popen(argv, **kwargs):
-        captured["argv"] = argv
-        return FakeProc(stdout=json.dumps({"status": "done", "url": "x"}), returncode=0)
-
-    handler.run_drive({"goal": "g"}, popen=popen)
-    assert "--deny-name" not in captured["argv"]
-
-
-def test_an_uncompilable_pattern_is_rejected_before_the_spawn(home):
-    spawned = []
-
-    def popen(argv, **kwargs):
-        spawned.append(argv)
-        return FakeProc(stdout=json.dumps({"status": "done", "url": "x"}), returncode=0)
-
-    out = handler.run_drive({"goal": "g", "deny_names": ["Follow ("]}, popen=popen)
-    assert spawned == []
-    assert "not a valid regular expression" in out["error"]
-    assert out["status"] == "error"
-
-
-@pytest.mark.parametrize("value", ["^Follow", ["ok", 7], ["ok", None], ["ok", ""], ["ok", "   "], 42])
-def test_a_malformed_denylist_is_rejected_before_the_spawn(home, value):
-    spawned = []
-
-    def popen(argv, **kwargs):
-        spawned.append(argv)
-        return FakeProc(stdout=json.dumps({"status": "done", "url": "x"}), returncode=0)
-
-    out = handler.run_drive({"goal": "g", "deny_names": value}, popen=popen)
-    assert spawned == []
-    assert "deny_names must be a list of regular expressions" in out["error"]
 
 
 def test_the_denied_element_never_reaches_the_action_space():
@@ -143,16 +80,15 @@ def test_an_uncompilable_pattern_never_reaches_a_run():
 
 
 def test_the_cli_collects_repeated_deny_name_flags():
-    args = cli.parse_args(["--goal", "g", "--deny-name", "^Follow", "--deny-name", "log ?out"])
+    args = cli.parse_args(["drive", "--goal", "g", "--deny-name", "^Follow", "--deny-name", "log ?out"])
     assert args.deny_names == ["^Follow", "log ?out"]
-    assert cli.parse_args(["--goal", "g"]).deny_names is None
+    assert cli.parse_args(["drive", "--goal", "g"]).deny_names is None
 
 
 def test_a_bad_pattern_stops_the_run_before_a_browser_is_opened(monkeypatch, capsys):
-    """The handler already refuses these, so the CLI must too: the CLI is reachable on its own."""
-    monkeypatch.setattr(cli, "discover", Mock(side_effect=AssertionError("must not discover")))
-    assert cli.main(["--goal", "g", "--deny-name", "Follow ("]) == 1
-    assert "not a valid regular expression" in capsys.readouterr().err
+    monkeypatch.setattr(cli, "page_session", Mock(side_effect=AssertionError("must not open a browser")))
+    assert cli.main(["drive", "--goal", "g", "--deny-name", "Follow ("]) == 1
+    assert "not a valid regular expression" in capsys.readouterr().out
 
 
 def test_all_elements_denied_still_offers_done_and_blocked(monkeypatch):

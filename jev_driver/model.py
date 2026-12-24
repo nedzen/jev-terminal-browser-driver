@@ -12,9 +12,9 @@ import time
 from pathlib import Path
 
 from . import runlog
-from .model_wire import (  # noqa: F401 — re-exported: model.X is the patching seam
-    CLIENT,
-    QUESTION_SPEC_HASH,
+from .model_wire import (
+    LeaveBlank,
+    MissingValue,  # noqa: F401 — re-exported: model.X is the patching seam
     _attach_provenance,
     _PermanentError,
     _read_answers,
@@ -23,14 +23,13 @@ from .model_wire import (  # noqa: F401 — re-exported: model.X is the patching
     decisions_url,
     explicit_endpoint,
     post_json,
-    question_spec_hash,
-    sole_candidate_answer,
-    validate_choice,
     validate_response_model,
 )
 from .questions import NEXT_ACTION, TARGET, TEXT_VALUE
 
 DEFAULT_MODEL = "jev-1.13.0"
+# An alias, not a version: a pinned model was retired and took all typing down with it.
+DEFAULT_TEXT_MODEL = "~anthropic/claude-haiku-latest"
 LABEL_MAX = 80
 VALUE_MAX = 40
 BACKEND_MODEL = "typesafe"
@@ -286,10 +285,10 @@ def field_text(context):
     base = (endpoint or "https://openrouter.ai/api/v1").rstrip("/")
     if not key and not endpoint:
         raise ValueError(
-            "Typing needs OPENROUTER_API_KEY (Plugins > wwwdrive > OpenRouter API key) or TEXT_MODEL_API_KEY. "
+            "Typing needs OPENROUTER_API_KEY or TEXT_MODEL_API_KEY. "
             "No text was typed."
         )
-    model = os.environ.get("TEXT_MODEL", "inception/mercury-2.5")
+    model = os.environ.get("TEXT_MODEL", DEFAULT_TEXT_MODEL)
     reasoning = {"thinking": {"type": "disabled"}} if "api.deepseek.com/" in base else {"reasoning": {"effort": "low"}}
     if os.environ.get("TEXT_MODEL_REASONING", "none") == "none":
         reasoning = {"reasoning": {"enabled": False}}
@@ -326,8 +325,14 @@ def field_text(context):
             content = result["choices"][0]["message"]["content"]
             output = json.loads(_strip_code_fences(content))
             value = output["text"]
+            if value is None:
+                raise MissingValue(f"The goal does not say what to type in {context['field'].get('label')!r}.")
+            if value == "":
+                raise LeaveBlank(f"Nothing to type in {context['field'].get('label')!r}.")
             if set(output) != {"text"} or not isinstance(value, str) or not value.strip() or len(value) > 2000:
                 raise _PermanentError()
+        except (LeaveBlank, MissingValue):
+            raise
         except _PermanentError:
             raise ValueError(
                 f"Text helper returned no valid field value; nothing typed. Response: {content!r}"

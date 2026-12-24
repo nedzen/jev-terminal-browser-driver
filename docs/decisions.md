@@ -61,6 +61,27 @@ git; this file keeps the *why* that product code no longer narrates.
 
 ## Product boundary
 
+### D15 — One MCP server and one CLI; no plugin, no skill (2026-12)
+
+- **Context:** The Hermes plugin, its skill and the MCP server said the same things in
+  three places, and agents followed the stale one ("your terminal is unsupported").
+- **Decision:** Two tools whose descriptions and results carry the instructions. The
+  plugin, skill, `status` tool and live harness are removed.
+- **Why:** Weak models follow one `next` line in a result better than a document.
+
+### D16 — The browser opens where the user is looking (2026-12)
+
+- **Decision:** Resolve the real terminal from the process tree (see architecture,
+  "Finding the user's terminal"). Never a herdr pane. cmux's socket access rule is not
+  loosened.
+- **Rejected:** Refusing inside herdr; trusting inherited `CMUX_*`/`HERDR_*` values.
+
+### D17 — Bot checks go to the user (2026-12)
+
+- **Context:** Repeated test searches made X show a "not a bot" page; the agent simply
+  loaded the address again.
+- **Decision:** `read` tells the agent to stop and ask the user. No retry, no evasion.
+
 ### D7 — TUI-visible only; never headless
 
 - **Context:** Discovery ladder fell through to agent-browser / headless when
@@ -69,8 +90,7 @@ git; this file keeps the *why* that product code no longer narrates.
 - **Decision:** Explicit CDP → running TB pane → daemon DB → provision visible
   split → **raise**. Never launch a hidden browser.
 - **Rejected:** agent-browser daemon, loopback port scan, quieter fallbacks.
-  Scrubbing `HERDR_*` alone is insufficient inside a herdr pane — refuse via
-  `instances.root_terminal_blocker`.
+  (Inside herdr: superseded by D16.)
 
 ### D8 — Desktop Hermes preview is not driveable
 
@@ -97,7 +117,7 @@ git; this file keeps the *why* that product code no longer narrates.
 
 ## Layout (this handoff)
 
-### D11 — Module seams
+### D11 — Module seams (file names superseded by architecture.md)
 
 - **Decision:** `browser.py` + `lease` / `probe` / `ops` / `settle` (navigation
   and waiting) / `hud` (payload + painter); `DriveAgent` owns the tick and the
@@ -129,7 +149,7 @@ git; this file keeps the *why* that product code no longer narrates.
 
 ## Adapter & measurement
 
-### D12 — MCP imports plugin schemas; descriptions still asserted
+### D13a — MCP imports plugin schemas (superseded by D15)
 
 - Schemas cannot drift by construction; description strings are still parity-
   tested so a hand-edited MCP list cannot silently diverge.

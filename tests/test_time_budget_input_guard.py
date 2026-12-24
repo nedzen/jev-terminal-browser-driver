@@ -12,7 +12,8 @@ from drive_harness import ACTION, GOAL, URL, _drive
 
 from jev_driver import drive_agent
 from jev_driver import drive_agent as loop
-from jev_driver.browser import StalePage, fingerprint
+from jev_driver.browser import StalePage
+from jev_driver.probe import fingerprint
 
 # --------------------------------------------------------------------------------------
 # A spent clock may discard input, never a decision that performs none.

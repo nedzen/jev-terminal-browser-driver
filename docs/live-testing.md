@@ -1,5 +1,9 @@
 # Live testing
 
+> **History.** The `scripts/live` harness was removed in 1.2.0 (see D15); it is in git. The
+> lessons below still explain the gates. The gate today is `uv run pytest` and `ruff`. To try a
+> change live, give a real agent a real task, look-only, and not in bulk on a signed-in site.
+
 ## Offline (always)
 
 ```bash

@@ -128,7 +128,6 @@ def done_agent(*, goal, page, history, start_url, done_p=0.56, top="DONE"):
     agent._degenerate_streak = 0
     agent._looked = 0
     agent._clicked = []
-    agent.screenshots = False
     if top != "DONE":
         agent.state["decision"]["operation_probabilities"] = {"CLICK": 0.7, "DONE": done_p}
     return agent

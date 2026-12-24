@@ -1,12 +1,10 @@
 """The on-disk run log: redaction, size caps, and the trace record.
-
-The tab-reuse decision lives with the lease tests in test_lease.py.
 """
 
 import json
 
-from jev_driver.cli import trace_fields
 from jev_driver.runlog import write_event
+from jev_driver.trace import build_trace_record, last_decision
 
 
 def test_blocked_trace_keeps_goal_and_ranked_hits():
@@ -33,7 +31,7 @@ def test_blocked_trace_keeps_goal_and_ranked_hits():
         "why": "Stopped: three actions in a row left the page unchanged.",
         "page_text": "Home",
     }
-    fields = trace_fields(snap, rec, goal="Click the Widget link")
+    fields = build_trace_record(rec, last_decision(snap), goal="Click the Widget link")
     assert fields["event"] == "blocked"
     assert fields["goal"] == "Click the Widget link"
     assert fields["ranked_ops"][0] == {"name": "CLICK", "p": 0.42}

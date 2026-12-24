@@ -1,6 +1,5 @@
-"""`python -m jev_driver` runs the drive CLI (same entry as the `wwwdrive` script)."""
+"""`python -m jev_driver` is the `wwwdrive` command."""
 
 from .cli import main
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+raise SystemExit(main())

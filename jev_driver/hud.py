@@ -9,11 +9,10 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from plugin.core.trace import label_of
-
-from .lease import hud_open, save_hud_open
 from .model import action_space
 from .readiness import degenerate, why_text
+from .tabs import hud_open, save_hud_open
+from .trace import label_of
 
 HUD_JS = Path(__file__).with_name("hud.js").read_text()
 
