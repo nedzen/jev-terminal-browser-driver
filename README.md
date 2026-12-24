@@ -95,4 +95,4 @@ redacted before they leave the machine.
 ## Credits / license
 
 Built on [browser-use/jev-ultrafast](https://github.com/browser-use/jev-ultrafast)
-(© 2026 Browser Use, MIT). See [NOTICE](NOTICE). MIT — [LICENSE](LICENSE).
+(© 2026 Browser Use, MIT). See [NOTICE](NOTICE). wwwdrive is under MITNC-1.0: [LICENSE](LICENSE).
