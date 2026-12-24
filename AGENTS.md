@@ -1,58 +1,43 @@
 # Agent working agreement
 
-Applies to human and agent contributors alike. Short on purpose — if it
-doesn't fit on one page it won't be followed.
+Applies to human and agent contributors alike.
 
-## Scope discipline
+## The gate
 
-- Fix the assigned item. No drive-bys, no speculative generality, no
-  "while I'm here" refactors. A good change is small and reviewable.
-- No new dependencies (pip or npm) without a stated reason. Stdlib first.
-- No new tool surface, schema fields, or result fields unless the task
-  says so. Every agent reads the surface; propose changes, don't
-  smuggle them.
+```
+uv run pytest && uv run ruff check .   # offline, a few seconds
+uv run pytest verify                   # a real visible browser, about a minute
+```
 
-## Production code
+Run `verify` after touching `snapshot.js`, or JavaScript in `browser.py`, `ops.py`, `probe.py` or
+`read.py`. The offline tests cannot see a mistake there. See [verify/README.md](verify/README.md).
 
-- `ruff` clean, line-length 120. No exceptions.
-- Never raise out of logging, metrics, or probe paths: report, don't crash.
-- Never log secrets: keys, tokens, bearer material, page bodies. Presence
-  (booleans, counts, hashes), never values.
-- Match existing idioms in the file you're editing. Read it first.
+## Rules, and what enforces them
+
+| Rule | Enforced by |
+|---|---|
+| Line length 120, imports sorted, no unused names | `ruff` |
+| Tests never wait and never mock our own functions with `unittest.mock` | `ruff` (TID251 in `pyproject.toml`) |
+| Tests never open a real terminal or browser, or write to the user's log | `tests/conftest.py` |
+| Secrets never reach the log or a model | `test_runlog.py`, `test_model.py`, `test_drive.py` |
+| Logging never raises | `test_runlog.py` |
+| When a run may end (`readiness.verdict`) | `test_drive.py`, with scores from real runs |
+
+If you break the same rule twice, or correct someone on it twice, turn it into a check and add a row.
 
 ## Tests
 
-The gate, green:
+- Test what a caller sees: `wwwdrive drive` rows, a tool result, the page. Fake only the outside
+  world: the website, the model's HTTP answer, CDP.
+- A test must fail when the behaviour breaks and pass when only the code changes. Break the code
+  once to see it fail. If nothing fails when you delete a line, delete the line or add the test.
+- One behaviour per test, named for the behaviour.
 
-```
-uv run pytest   # fast, offline
-```
+## Changes
 
-Tests are mandatory for new behavior — agent-written code has repeatedly
-shipped bugs only tests caught. But tests must earn their lines:
-
-- One behavior per test, named for the behavior, not the function.
-- Every new test must prove it bites: revert the production hunk and show
-  the test failing (mutation check). Tautological tests (pass with and
-  without the change) are worse than none — delete them.
-- Mock at seams (clock, browser, network, filesystem), never live services.
-  No `time.sleep` in tests; patch the clock or the sleeper.
-- Prefer extending the nearest existing test file over creating a new one,
-  unless the file exceeds ~400 lines — then split by behavior.
-
-## Docs
-
-- Touching behavior? Update the docs that own the claim:
-  [architecture](docs/architecture.md), [decisions](docs/decisions.md),
-  [live-testing](docs/live-testing.md), [known-issues](docs/known-issues.md),
-  or [roadmap](docs/roadmap.md).
-- Tick completed roadmap items; do not leave rationale only in chat.
-
-## Parallel work
-
-- One worker per git worktree (`git worktree add ../<name> <base>`), never
-  two writers in one checkout. A merger integrates sequentially, running
-  the full suite green after each merge.
-- Workers: implement + verify, never commit or push. The merger commits.
-- If your change needs another worker's unmerged file, stop and say so —
-  don't duplicate it.
+- Fix the assigned item. Subtract before you add. No compatibility layers for old internals.
+- No new dependency, tool, schema field or result field unless the task says so: every agent
+  reads that surface.
+- Changed behaviour? Update the doc that owns the claim: [architecture](docs/architecture.md),
+  [decisions](docs/decisions.md), [known-issues](docs/known-issues.md), [roadmap](docs/roadmap.md).
+- Parallel work: one writer per git worktree.
