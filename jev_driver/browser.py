@@ -1,28 +1,60 @@
-"""One attached tab: observe it, check a decision is still current, act on it.
+"""One attached tab: navigate it, look at it, check a decision is still current, act on it.
 
-`probe.py` owns fingerprints and the freshness probe, `ops.py` the CDP-level read and
-input, `settle.py` navigation and waiting, `hud.py` the overlay.
+`probe.py` owns the freshness probe, `ops.py` the CDP-level read and input.
 """
 
 import json
 import time
-from pathlib import Path
 
 from .cdp import cdp
 from .discover import list_browsers
-from .hud import HudPaint
-from .ops import _offer_enter, browser_operation
-from .probe import PROBE_RETRIES, _probe_expression, _probe_reason, _probe_telemetry, _same_document
+from .ops import READ_STATE, perform, read_page
+from .probe import PROBE_RETRIES, StalePage, probe_js, probe_reason
 from .readiness import page_is_shell
 from .runlog import write_event
-from .settle import PageSettle, StalePage
 from .tabs import remember_owned
 
-READ_STATE = Path(__file__).with_name("snapshot.js").read_text()
 MARKER = f"(() => {{ const state={READ_STATE}; return state?.marker ?? null; }})()"
-
-
 NEW_TAB_WAIT_S = 2.0
+SETTLE_JS = """(async () => {
+  // jev-settle
+  const MIN_DWELL = 1200, QUIET = 700, CAP = 10000, STEP = 100;
+  const started = performance.now();
+  let last = -1;
+  let lastResources = -1;
+  let lastChange = started;
+  while (performance.now() - started < CAP) {
+    const len = document.body ? document.body.innerText.length : 0;
+    // Text alone is not enough on a cold launch: the shell can hold still while the
+    // app is still fetching, so a resource count that moves also resets the quiet.
+    let resources = 0;
+    try { resources = performance.getEntriesByType('resource').length; } catch (e) {}
+    if (len !== last || resources !== lastResources) {
+      last = len;
+      lastResources = resources;
+      lastChange = performance.now();
+    }
+    const now = performance.now();
+    if (len > 0 && now - started >= MIN_DWELL && now - lastChange >= QUIET) break;
+    await new Promise((resolve) => setTimeout(resolve, STEP));
+  }
+  return Math.round(performance.now() - started);
+})()"""
+
+# A label in the corner, so the user can see what the driver is doing. Outside <body> and
+# deaf to the pointer: the page reads and clicks as if it were not there.
+SHOW_JS = """(text => {
+  let label = document.getElementById('wwwdrive-label');
+  if (!label) {
+    label = document.documentElement.appendChild(document.createElement('div'));
+    label.id = 'wwwdrive-label';
+    label.setAttribute('aria-hidden', 'true');
+    label.style.cssText = 'position:fixed;right:12px;bottom:12px;max-width:60vw;padding:4px 10px;overflow:hidden;' +
+      'white-space:nowrap;text-overflow:ellipsis;border-radius:8px;background:#0f1319d9;color:#e8edf2;' +
+      'font:12px/1.5 system-ui,sans-serif;pointer-events:none;z-index:2147483647';
+  }
+  label.textContent = 'wwwdrive · ' + text;
+})"""
 
 
 def _page_targets() -> set:
@@ -46,27 +78,23 @@ def _detach(session):
         pass
 
 
-class Browser(HudPaint, PageSettle):
+class Browser:
     HYDRATE_MIN_ACTIONS = 8
     HYDRATE_MAX_ROUNDS = 3
     HYDRATE_SHELL_ROUNDS = 8
     HYDRATE_SLEEP_S = 0.4
     sleep = staticmethod(time.sleep)
+    debug = False
+    after_input: dict | None = None  # the last action, until the page has reacted to it
+    _needs_hydrate = True
     _short_page: str | None = None
-    # Why the last fresh() call said no. Written by fresh(), read by act() for telemetry.
-    _fresh_reason = None
-    # The same call's diagnostic half. Last attempt wins: a probe that ends on
-    # "not_actionable" is the one whose numbers explain it.
-    _probe_detail: dict = {}
+    _fresh_reason: str | None = None  # why the last fresh() said no
 
     def __init__(self, tab):
         """Attach to a `tabs.Tab`, and navigate it when the tab says so."""
-        self.debug = False
-        self._needs_hydrate = True
         self._attach(tab.target_id)
         # A page that failed to load keeps its address in the tab list, so it looks open.
         if tab.navigate or str(self.evaluate("location.href")).startswith("chrome-error:"):
-            self._keep_hud_toggle()
             self._navigate(tab.url)
         self.call("Emulation.setFocusEmulationEnabled", enabled=True)
         deadline = time.monotonic() + 15
@@ -78,7 +106,6 @@ class Browser(HudPaint, PageSettle):
     def _attach(self, target_id):
         self.target = target_id
         self.session = cdp("Target.attachToTarget", targetId=target_id, flatten=True)["sessionId"]
-        self._hud_installed = False
 
     def _follow_new_tab(self, before, expected):
         """Move to the tab our own click opened. Only a click calls this, so a tab the
@@ -93,12 +120,54 @@ class Browser(HudPaint, PageSettle):
                 remember_owned(target)
                 self.call("Emulation.setFocusEmulationEnabled", enabled=True)
                 self._settle()
-                self._needs_hydrate = True
                 _detach(old)
                 return
             if time.monotonic() >= deadline:
                 return
             time.sleep(0.05)
+
+    def _navigate(self, url, timeout=15):
+        """Page.navigate returns before the old document is gone. Wait for the new one.
+
+        Then let it settle: `readyState: complete` says the document exists, not that
+        the app rendered, so a read fired on that signal samples the shell.
+
+        A load failure arrives in the navigation result (``errorText``), not as a CDP
+        error: the tab lands on chrome-error://chromewebdata/ with no title and no
+        text, which used to read as a successful empty page after three full settle
+        waits. Report the failure instead of sampling the error document.
+        """
+        try:
+            before, href = self.evaluate("[performance.timeOrigin, location.href]")
+        except (RuntimeError, StalePage, TypeError, ValueError):
+            before, href = None, ""
+        if (href or "").split("#")[0] == url.split("#")[0] and "#" in url:
+            before = None
+        navigation = self.call("Page.navigate", url=url)
+        failure = str((navigation or {}).get("errorText") or "")
+        if failure:
+            raise RuntimeError(f"Navigation failed: {failure}")
+        deadline = time.monotonic() + timeout
+        while before is not None and time.monotonic() < deadline:
+            try:
+                if self.evaluate("performance.timeOrigin") != before:
+                    break
+            except (RuntimeError, StalePage):
+                pass
+            time.sleep(0.05)
+        self._settle()
+
+    def _value_quietly(self, expression, **params):
+        """A best-effort in-page read. A document that changes or closes is normal."""
+        try:
+            response = self.call("Runtime.evaluate", expression=expression, returnByValue=True, **params)
+        except (RuntimeError, StalePage):
+            return None
+        return (response.get("result") or {}).get("value")
+
+    def _settle(self):
+        """Bounded wait for the page to stop rendering. Never raises."""
+        self._value_quietly(SETTLE_JS, awaitPromise=True)
 
     def call(self, method, **params):
         return cdp(method, session_id=self.session, **params)
@@ -109,8 +178,8 @@ class Browser(HudPaint, PageSettle):
             raise StalePage("Document changed during evaluation")
         return response.get("result", {}).get("value")
 
-    def _read_page(self, screenshot=True):
-        if getattr(self, "after_input", None):
+    def _observe_once(self):
+        if self.after_input:
             action, self.after_input = self.after_input, None
             try:
                 self.call(
@@ -159,28 +228,21 @@ class Browser(HudPaint, PageSettle):
         attempt = 0
         while True:
             try:
-                return browser_operation(
-                    {"operation": "observe", "session": self.session, "screenshot": screenshot}
-                )
+                return read_page(self.session)
             except StalePage:
                 attempt += 1
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(0.02 if attempt < 10 else 0.15)
 
-    def _observe_once(self, screenshot=True):
-        page = self._read_page(screenshot)
-        _offer_enter(page)
-        return page
-
-    def _settle_observe(self, screenshot=True):
+    def _settle_observe(self):
         prev_len = -1
         page = None
         limit = max(1, int(self.HYDRATE_MAX_ROUNDS))
         rounds = 0
         while rounds < limit:
             rounds += 1
-            page = self._observe_once(screenshot)
+            page = self._observe_once()
             text = page.get("text") or ""
             n_actions = len(page.get("actions") or [])
             if page_is_shell(text) and not (self._short_page and page.get("url") == self._short_page):
@@ -201,99 +263,58 @@ class Browser(HudPaint, PageSettle):
                 self.sleep(self.HYDRATE_SLEEP_S)
         return page
 
-    def observe(self, screenshot=True):
-        if getattr(self, "_needs_hydrate", False) and self.HYDRATE_MAX_ROUNDS > 1:
-            page = self._settle_observe(screenshot)
+    def observe(self):
+        if self._needs_hydrate:
+            page = self._settle_observe()
             self._needs_hydrate = False
             return page
-        return self._observe_once(screenshot)
+        return self._observe_once()
 
     def fresh(self, page, action=None, *, reprobe=True):
+        """Does `page` still hold for this action? A pointer target is probed for up to 0.6 s."""
         kind = (action or {}).get("kind")
         if kind in {"click", "select", "fill"}:
-            node = action["node"]
-            if type(node) is not int:
-                self._fresh_reason = "target_detached"
-                return False
-            self._fresh_reason = self._probe_target(kind, page, node, reprobe=reprobe)
-            return self._fresh_reason == "ok"
-        if kind in {"scroll", "wait", "done"}:
-            current = self.evaluate("(() => [performance.timeOrigin, location.href])()")
-            self._fresh_reason = "ok" if _same_document(page, current) else "target_changed"
-            return self._fresh_reason == "ok"
-        self._fresh_reason = "ok" if page["marker"] == self.evaluate(MARKER) else "target_changed"
+            self._fresh_reason = self._probe(kind, page, action["node"], len(PROBE_RETRIES) if reprobe else 0)
+        else:
+            if kind in {"scroll", "wait", "done"}:
+                same = self.evaluate("[performance.timeOrigin, location.href]") == page["page_key"][:2]
+            else:
+                same = self.evaluate(MARKER) == page["marker"]
+            self._fresh_reason = "ok" if same else "target_changed"
         return self._fresh_reason == "ok"
 
-    def _probe_target(self, kind, page, node, *, reprobe=True) -> str:
-        """Probe until actionable (or detached). ``reprobe=False`` skips the settle window."""
-        reason = "target_changed"
-        attempts = len(PROBE_RETRIES) if reprobe else 0
-        for attempt in range(attempts + 1):
+    def _probe(self, kind, page, node, retries) -> str:
+        reason = ""
+        for attempt in range(retries + 1):
             if attempt:
                 self.sleep(PROBE_RETRIES[attempt - 1])
-            covered = reason == "not_actionable" and kind != "fill"
-            current = self.evaluate(_probe_expression(node, uncover=covered))
-            self._probe_detail = _probe_telemetry(current)
-            reason = _probe_reason(kind, page, node, current)
+            uncover = reason == "not_actionable" and kind != "fill"
+            reason = probe_reason(kind, page, node, self.evaluate(probe_js(node, uncover=uncover)))
             if reason in {"ok", "target_detached"}:
                 break
         return reason
 
     def act(self, action, page, text=None, *, reprobe=True):
         """Execute one action after the freshness probe. ``reprobe=False`` probes once."""
+        event = {"kind": action["kind"], "label": action["label"]}
         if not self.fresh(page, action, reprobe=reprobe):
-            kind = action.get("kind")
-            reason = "field_changed" if kind in {"click", "select", "fill"} else "page_changed"
-            write_event(
-                {
-                    "event": "stale",
-                    "kind": kind,
-                    "label": action.get("label"),
-                    "reason": reason,
-                    # field_changed/page_changed says which guard failed; this says why the
-                    # target was not usable, which is the part worth fixing.
-                    "probe_reason": self._fresh_reason,
-                    # Which half of `live` went false, so a not_actionable is
-                    # attributable (disabled vs. opacity-0 vs. unboxed) instead of
-                    # being one opaque word. Absent when the probe carried none.
-                    "probe": dict(self._probe_detail) or None,
-                    "why": (
-                        "The target changed before input."
-                        if reason == "field_changed"
-                        else "The page changed before input."
-                    ),
-                }
-            )
-            message = (
-                "Field changed since this decision. Observe again."
-                if reason == "field_changed"
-                else "Page changed since this decision. Observe again."
-            )
-            raise StalePage(message)
+            write_event({"event": "stale", **event, "reason": self._fresh_reason})
+            raise StalePage("The target changed since this decision.", covered=self._fresh_reason == "not_actionable")
         if action["kind"] == "wait":
-            time.sleep(0.1)
+            self.sleep(0.1)
         if action["kind"] == "click":
             self._tabs_before_click = _page_targets()
-        result = browser_operation({"operation": "act", "session": self.session, "action": action, "text": text})
-        write_event(
-            {
-                "event": "act",
-                "kind": action.get("kind"),
-                "label": action.get("label"),
-                "via": (result or {}).get("via") if isinstance(result, dict) else action.get("kind"),
-                "typed": (text or "")[:80] or None,
-                # Coordinates and the hit-test result at dispatch time. A click that
-                # reports "page unchanged" is otherwise unattributable: this says
-                # where it went and what the page had under that point.
-                "dispatch": (result or {}).get("dispatch") if isinstance(result, dict) else None,
-            }
-        )
-        dispatch = result.get("dispatch") if isinstance(result, dict) else None
-        self._click_opens_tab = bool(dispatch and dispatch.get("newTab"))
+        sent_to = perform(self.session, action, text)
+        write_event({"event": "act", **event, "typed": (text or "")[:80] or None, "dispatch": sent_to})
+        self._click_opens_tab = bool(sent_to and sent_to.get("newTab"))
         self.after_input = action if action["kind"] != "wait" else None
         if action["kind"] in {"click", "select", "fill"}:
             self._needs_hydrate = True
-        return result
+
+    def show(self, text: str) -> None:
+        """Tell the user watching what is happening."""
+        if self.debug:
+            self._value_quietly(f"{SHOW_JS}({json.dumps(text[:120])})")
 
     def close(self):
         # Detach only — closing a TUI tab destroys Electron webContents under PageHost.

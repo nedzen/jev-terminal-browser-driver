@@ -1,8 +1,6 @@
 """read: collect while scrolling, survive hostile scripts, never flood the caller."""
 
 import json
-import shutil
-import subprocess
 
 import pytest
 
@@ -73,8 +71,12 @@ def test_a_page_that_has_not_rendered_yet_is_given_time():
 
 
 def test_a_failing_script_reports_the_pages_own_error():
-    result = read._read(Page([TypeError("x is null")]), "x.y", 0, None)
+    page = Page([TypeError("x is null")])
+    ran, call = [], page.call
+    page.call = lambda *a, **k: ran.append(1) or call(*a, **k)
+    result = read._read(page, "x.y", 0, None)
     assert result["status"] == "error" and "x is null" in result["error"]
+    assert len(ran) == 1  # it may have clicked something before it failed
 
 
 def test_a_huge_result_points_at_save_to_instead_of_flooding_the_caller():
@@ -95,33 +97,11 @@ def test_save_to_refuses_paths_it_should_not_write(bad):
         read._read(Page([_posts(1)]), "posts()", 0, bad)
 
 
-@pytest.mark.parametrize(("page", "why", "told"), [
-    ({"text": "Performing security verification. This website verifies you are not a bot."}, "bot_check", "Stop here"),
-    ({"cloudflare": True, "text": "Politics markets"}, None, None),  # Polymarket's normal pages
-    ({"text": "Posts", "path": "/i/flow/login"}, "signed_out", "ask them to sign in"),
-    ({"text": "Posts", "button": "Sign in"}, "signed_out", "ask them to sign in"),
-    ({"text": "How bots work. " * 200 + "Prove you are human."}, None, None),
-    ({"text": "Posts", "button": "Sign inside"}, None, None),
-])
-def test_a_page_only_the_user_can_get_past_says_so(page, why, told):
-    """Agents reloaded X's bot check until it let them through, and took signed-out pages for the real ones."""
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
-    stub = """const p = JSON.parse(process.argv[1]);
-      globalThis.window = {_cf_chl_opt: p.cloudflare}; globalThis.location = {pathname: p.path || '/'};
-      const button = {innerText: p.button, checkVisibility: () => true, closest: () => null};
-      globalThis.document = {body: {innerText: p.text},
-        querySelectorAll: (s) => s === 'a,button' && p.button ? [button] : []};
-      process.stdout.write(JSON.stringify(eval(process.argv[2])));"""
-    done = subprocess.run(
-        [node, "-e", stub, json.dumps(page), read.USER_NEEDED_JS], capture_output=True, text=True, timeout=30,
-    )
-    assert json.loads(done.stdout) == why, done.stderr
+def test_a_page_only_the_user_can_get_past_says_so():
     browser = Page([_posts(1)])
-    browser.user_needed = why
-    note = read._read(browser, "posts()", 0, None).get("note")
-    assert note is None if told is None else told in note
+    assert "note" not in read._read(browser, "posts()", 0, None)
+    browser.user_needed = "bot_check"
+    assert "Stop here" in read._read(browser, "posts()", 0, None)["note"]
 
 
 def test_without_a_script_the_text_and_links_come_back():

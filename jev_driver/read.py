@@ -27,7 +27,7 @@ OUTLINE_JS = r"""(() => {
   const links = [];
   const seen = new Set();
   for (const a of document.querySelectorAll('a[href]')) {
-    if (a.closest('[aria-hidden="true"],[data-jev-hud]') || !a.checkVisibility()) continue;
+    if (a.closest('[aria-hidden="true"]') || !a.checkVisibility()) continue;
     const text = clean(a.innerText || a.getAttribute('aria-label'));
     if (!text || seen.has(a.href)) continue;
     seen.add(a.href);
@@ -41,7 +41,7 @@ USER_NEEDED_JS = r"""(() => {
   const text = document.body?.innerText || '';
   if (text.length < 1500 && /(not a|for) (ro)?bots?\b|you are (a )?human|unusual traffic/i.test(text))
     return 'bot_check';
-  const seen = (el) => el.checkVisibility() && !el.closest('[data-jev-hud]');
+  const seen = (el) => el.checkVisibility();
   if ([...document.querySelectorAll('input[type=password]')].some(seen) ||
       /\/(log-?in|sign-?in)\b/i.test(location.pathname) ||
       [...document.querySelectorAll('a,button')].some((el) =>
@@ -169,16 +169,6 @@ def collect(browser, sample, scrolls: int):
     return (list(rows.values()) if isinstance(value, list) else value), steps, at_end
 
 
-def _hud(status: str, tab, script, scrolls: int, detail: str | None = None) -> dict:
-    """Overlay payload: a read reports the page it touched, never a decision."""
-    what = f"{'script' if script else 'page'}{f', {scrolls} scrolls' if scrolls else ''}"
-    return {
-        "goal": f"Read the page ({what})", "status": status, "reason": "", "operation": "READ", "confidence": None,
-        "why": "A read makes no decision.", "url": tab.url[:180], "step": 1,
-        "steps": [{"n": 1, "op": "read", "label": tab.url[:60], "changed": None, "text": detail}],
-    }
-
-
 def _save(path: str, data) -> str:
     """Write the full result where the caller asked. Returns the path."""
     target = Path(path).expanduser()
@@ -196,9 +186,9 @@ def read_tab(tab, script: str | None, scrolls: int, *, save_to: str | None = Non
     browser = Browser(tab)
     browser.debug = debug
     try:
-        browser.paint_hud(_hud("reading", tab, script, scrolls))
+        browser.show("reading")
         result = _read(browser, script, scrolls, save_to)
-        browser.paint_hud(_hud("read", tab, script, scrolls, str(result.get("count") or "")))
+        browser.show(f"read {result['count']} rows" if "count" in result else "read")
         return result
     finally:
         browser.close()

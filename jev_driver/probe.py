@@ -1,19 +1,20 @@
-"""Page/field fingerprinting and the read-only freshness probe.
-
-``fingerprint()`` hashes an observed page for the decision wire. The ``_same_*``
-family and the ``_probe_*`` helpers decide whether a previously observed node or
-document is still the one `act()` is about to touch — ticking counts and the
-driver's own `#jev=` nonce must not read as staleness.
-"""
+"""Is the control the model chose still there, unchanged, and reachable? Asked just before acting."""
 
 import hashlib
 import json
-import re
 
-# Settle windows before a target counts as stale (re-probe is cheaper than re-snapshot).
+from .clicks import without_counts
+
+# Pauses before a target counts as gone. Looking at one node again is cheaper than reading the page again.
 PROBE_RETRIES = (0.1, 0.2, 0.3)
-# Probe refusal reasons (telemetry; act() still reports field/page_changed).
-PROBE_REASONS = ("target_detached", "target_changed", "not_actionable", "not_writable", "ok")
+
+
+class StalePage(ValueError):
+    """A decision no longer refers to the observed page. `covered`: something lies over its target."""
+
+    def __init__(self, message: str, *, covered: bool = False):
+        super().__init__(message)
+        self.covered = covered
 
 
 def fingerprint(state):
@@ -21,165 +22,52 @@ def fingerprint(state):
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
-def _same_field_document(page: dict, page_key) -> bool:
-    """True when the fill's URL still matches (same-URL re-render is OK)."""
-    if not isinstance(page_key, list) or len(page_key) < 2:
-        return False
-    stored = page.get("page_key")
-    if not isinstance(stored, list) or len(stored) < 2:
-        return False
-    return page_key[1] == stored[1]
+def probe_js(node: int, *, uncover: bool = False) -> str:
+    """Page-side half: [page key, guard, facts about the node], or null in a new document.
 
-
-def _swapped_document(page: dict, page_key) -> bool:
-    """Whether `page_key` comes from a different document that kept the same URL."""
-    if not isinstance(page_key, list) or len(page_key) < 2:
-        return False
-    stored = page.get("page_key")
-    if not isinstance(stored, list) or len(stored) < 2:
-        return False
-    return page_key[0] != stored[0]
-
-
-def _same_field(page: dict, node: int, current) -> bool:
-    """True when field identity, value, and URL are unchanged."""
-    if not isinstance(current, list) or len(current) < 2:
-        return False
-    page_key, guard = current[0], current[1]
-    stored_guard = (page.get("guards") or {}).get(str(node))
-    if not _same_field_document(page, page_key):
-        return False
-    if not isinstance(guard, list) or not isinstance(stored_guard, list):
-        return False
-    if len(guard) < 4 or len(stored_guard) < 4:
-        return False
-    if guard[0] != stored_guard[0] or guard[3] != stored_guard[3]:
-        return False
-    if _swapped_document(page, page_key):
-        # After a document swap, id alone is a collision; require a non-empty equal value.
-        return bool(guard[3]) and bool(stored_guard[3])
-    return True
-
-
-_COUNTS = re.compile(r"\d[\d.,]*\s*[KMBkmb]?")
-
-
-def without_counts(value):
-    """Live feeds tick like counts and relative times. Those must not cancel a click."""
-    return _COUNTS.sub("#", value) if isinstance(value, str) else value
-
-
-def _same_document(page: dict, current) -> bool:
-    stored = page.get("page_key")
-    if not isinstance(current, list) or len(current) < 2:
-        return False
-    if not isinstance(stored, list) or len(stored) < 2:
-        return current[1] == page.get("url")
-    return current[0] == stored[0] and current[1] == stored[1]
-
-
-def _same_target(page: dict, node: int, current) -> bool:
-    """Same document and the same control. Scroll position and ticking numbers are ignored."""
-    if not isinstance(current, list) or len(current) < 2:
-        return False
-    page_key, guard = current[0], current[1]
-    if not _same_document(page, page_key):
-        return False
-    stored = (page.get("guards") or {}).get(str(node))
-    if not isinstance(guard, list) or not isinstance(stored, list) or len(guard) != len(stored):
-        return False
-    return [without_counts(item) for item in guard] == [without_counts(item) for item in stored]
-
-
-def _probe_expression(node: int, *, uncover: bool = False) -> str:
-    """Probe expression for one node (bits + optional telemetry). Read-only, unless
-    ``uncover`` first scrolls the node mid-window, out from under a sticky bar.
-
-    ``inView`` is telemetry only — the executor scrolls before hit-testing. The
-    hit-test asks the page's topmost element under the point, through the driver's
-    own overlay (``c.topAt``): the panel is fixed over the corner of the page, and a
-    link that lands under it is still clickable once the overlay stops counting.
+    A node outside the window counts as hit: the click scrolls to it and tests again.
+    `uncover` first scrolls the node mid-window, out from under a sticky bar.
     """
-    return (
-        "(() => { const c=window.__jevFast, e=c?c.nodes.get("
-        f"{node}"
-        "):null; if (!c) return null; "
-        + ("e?.scrollIntoView?.({block:'center',inline:'nearest',behavior:'instant'}); " if uncover else "")
-        + "const g=c.guard(e), attached=!!(e&&e.isConnected), "
-        "r=attached?e.getBoundingClientRect():{x:0,y:0,width:0,height:0}, "
-        "x=r.x+r.width/2, y=r.y+r.height/2, "
-        "boxed=!!(r.width&&r.height), "
-        "inView=boxed&&x>=0&&y>=0&&x<innerWidth&&y<innerHeight, "
-        "top=boxed&&inView?c.topAt(x,y):null, "
-        "hit=boxed&&(!inView||!!(top&&e.contains(top))), "
-        "live=attached&&!e.matches(':disabled')&&!e.closest('[aria-disabled=\"true\"],[inert]')"
-        "&&e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}), "
-        "writable=live&&!e.readOnly&&e.getAttribute('aria-readonly')!=='true'; "
-        "return [c.pageKey(),g,[attached,live,inView,hit,writable],"
-        "{enabled:attached&&!e.matches(':disabled')&&!e.closest('[aria-disabled=\"true\"],[inert]'),"
-        "visible:attached?e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}):false,"
-        "visiblePlain:attached?e.checkVisibility({}):false,"
-        "opacity:attached&&typeof getComputedStyle==='function'?getComputedStyle(e).opacity:null,boxed:boxed}]; })()"
-    )
+    move = "e?.scrollIntoView?.({block:'center',inline:'nearest',behavior:'instant'});" if uncover else ""
+    return f"""(() => {{
+      const c=window.__jevFast, e=c?.nodes.get({node});
+      if (!c) return null;
+      {move}
+      const attached=!!e?.isConnected, r=attached ? e.getBoundingClientRect() : {{width:0,height:0}};
+      const x=r.x+r.width/2, y=r.y+r.height/2, boxed=!!(r.width&&r.height);
+      const enabled=attached && !e.matches(':disabled') && !e.closest('[aria-disabled="true"],[inert]');
+      const inView=x>=0 && y>=0 && x<innerWidth && y<innerHeight;
+      return [c.pageKey(), c.guard(e), {{attached, enabled,
+        hit:boxed && (!inView || e.contains(c.topAt(x,y))),
+        visible:attached && e.checkVisibility({{checkOpacity:true,checkVisibilityCSS:true}}),
+        writable:attached && !e.readOnly && e.getAttribute('aria-readonly')!=='true'}}];
+    }})()"""
 
 
-def _probe_flags(current) -> tuple | None:
-    """Probe flag tuple, or None when the answer is unusable."""
-    if not isinstance(current, list) or len(current) < 3:
-        return None
-    bits = current[2]
-    if not isinstance(bits, list) or len(bits) < 5:
-        return None
-    if any(bit is not True and bit is not False for bit in bits[:5]):
-        return None
-    return tuple(bits[:5])
-
-
-def _probe_telemetry(current) -> dict:
-    """Probe telemetry dict, or {} — never affects the verdict."""
-    if not isinstance(current, list) or len(current) < 4:
-        return {}
-    extra = current[3]
-    return extra if isinstance(extra, dict) else {}
-
-
-def _probe_reason(kind: str, page: dict, node: int, current) -> str:
-    """One of PROBE_REASONS explaining why ``node`` cannot be touched."""
-    flags = _probe_flags(current)
-    if flags is None:
-        return "target_changed"  # the document that produced the observation is gone
-    page_key = current[0]
-    if kind == "fill":
-        if not _same_field_document(page, page_key):
-            return "target_changed"
-    elif not _same_document(page, page_key):
+def probe_reason(kind: str, page: dict, node: int, current) -> str:
+    """"ok", or why `node` must not be touched: target_changed | target_detached | not_actionable | not_writable."""
+    if not current:
+        return "target_changed"  # the document that was read is gone
+    key, guard, now = current
+    typing, stored = kind == "fill", page["page_key"]
+    new_document = key[0] != stored[0]
+    if key[1] != stored[1] or (new_document and not typing):
         return "target_changed"
-    attached, live, _in_view, hit, writable = flags
-    if not attached:
+    if not now["attached"]:
         return "target_detached"
-    if kind == "fill":
-        # Typing needs a field, not a pointer: a field covered by its own label is focused and
-        # typed into (see _focus_covered_field), so the hit-test does not gate a fill.
-        if not live:
-            return "not_actionable"
-        if not writable:
-            return "not_writable"
-    elif not _clickable(live, hit, _probe_telemetry(current)):
+    # Typing needs a field, not a pointer: one covered by its own label is focused instead.
+    # Clicking needs a hit; a control mid-fade is hit-tested again when it is clicked.
+    if not now["enabled"] or not (now["visible"] if typing else now["hit"]):
         return "not_actionable"
-    same = _same_field(page, node, current) if kind == "fill" else _same_target(page, node, current)
+    if typing and not now["writable"]:
+        return "not_writable"
+    before = page["guards"].get(str(node))
+    if not guard or not before:
+        return "target_changed"
+    if typing:
+        # The same field holding the same text. In a new document the id may be a coincidence,
+        # so an empty field proves nothing there.
+        same = (guard[0], guard[3]) == (before[0], before[3]) and (not new_document or bool(guard[3]))
+    else:
+        same = [without_counts(item) for item in guard] == [without_counts(item) for item in before]
     return "ok" if same else "target_changed"
-
-
-def _clickable(live: bool, hit: bool, telemetry: dict) -> bool:
-    """Whether a pointer target may still be clicked.
-
-    ``hit`` is decisive. ``live`` refuses only attributable enabled/boxed failures;
-    visibility blips defer to the executor's scroll + re-hit-test.
-    """
-    if not telemetry:
-        return live and hit
-    if not telemetry.get("enabled", live):
-        return False
-    if not telemetry.get("boxed", True):
-        return False
-    return hit

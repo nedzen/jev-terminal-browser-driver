@@ -25,7 +25,14 @@ line-length = 120
 [tool.ruff.lint]
 # E302/E305 are preview blank-line rules; without preview=true, select E skips them.
 preview = true
-select = ["E", "F", "I", "W29"]
+select = ["E", "F", "I", "W29", "TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"time.sleep".msg = "Tests do not wait: patch the clock or the sleeper."
+"unittest.mock".msg = "Fake the outside world (website, model, CDP), not our own functions."
+
+[tool.ruff.lint.per-file-ignores]
+"jev_driver/*" = ["TID251"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,5 +1,7 @@
 """Which tab a call works in: the one the user sees, and never a page of theirs navigated away."""
 
+from contextlib import contextmanager
+
 import pytest
 
 from jev_driver import discover, session, tabs
@@ -72,6 +74,19 @@ def test_the_named_site_is_opened_only_when_nothing_is_showing(monkeypatch, show
     monkeypatch.setattr(session, "connect", lambda ws_url: None)
     with session.page_session(None, fallback="x.com") as (_browser_found, tab):
         assert tab.url == opened
+
+
+def test_after_waiting_for_another_agent_the_tabs_are_looked_at_again(monkeypatch):
+    @contextmanager
+    def held(name):
+        yield name != "open"
+
+    seen = [_found("https://a.test/before"), _found("https://a.test/after")]
+    monkeypatch.setattr(session, "_turn", held)
+    monkeypatch.setattr(session, "discover", lambda cdp_url: seen.pop(0))
+    monkeypatch.setattr(session, "connect", lambda ws_url: None)
+    with session.page_session() as (_browser_found, tab):
+        assert tab.url == "https://a.test/after"
 
 
 @pytest.fixture()

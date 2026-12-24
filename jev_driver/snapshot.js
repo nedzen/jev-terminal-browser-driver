@@ -53,13 +53,7 @@
       e.getAttribute('aria-expanded'),e.getAttribute('aria-checked'),e.getAttribute('aria-selected'),
       e.getAttribute('href'),scope?.innerText?.slice(0,6000)||''];
   };
-  // What a pointer at (x,y) would touch, ignoring the driver's own overlay. The panel
-  // is fixed over the corner of the page, so without this a target that lands under it
-  // reads as covered and the click is never sent (the overlay is ours; it cannot veto).
-  cache.topAt=(x,y)=>{
-    const stack=document.elementsFromPoint?document.elementsFromPoint(x,y):[];
-    return stack.find(node=>node&&!(node.closest&&node.closest('[data-jev-hud]')))||null;
-  };
+  cache.topAt=(x,y)=>document.elementFromPoint(x,y);
   // The wheel lands mid-window: on a popup or app pane with its own scroll bar, that moves,
   // not the page. x.com's advanced search hides half its fields that way.
   cache.pane=()=>{
@@ -126,12 +120,11 @@
   const semantics=actions.map(({rect,...action})=>action);
   const marker=[performance.timeOrigin,location.href,scrollX,scrollY,innerWidth,innerHeight,
     document.title,text,semantics,page_key[6]];
-  const omitted_actions=Math.max(0,actions.length-250);
   actions.splice(250);
   actions.forEach((a,i)=>a.id='e'+(i+1));
   if (top+innerHeight<height-2) actions.push({id:'scroll_down',kind:'scroll',label:'Scroll down',delta:560});
   if (top>0) actions.push({id:'scroll_up',kind:'scroll',label:'Scroll up',delta:-560});
   actions.push({id:'wait',kind:'wait',label:'Wait for the page to update'});
   return {url:location.href,title:document.title,w:innerWidth,h:innerHeight,text,
-    scroll:{y:top,height},actions,marker,page_key,guards,omitted_actions};
+    scroll:{y:top,height},actions,marker,page_key,guards};
 })()

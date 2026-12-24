@@ -20,7 +20,6 @@ from .cdp import cdp
 
 STATE_DIR = Path.home() / ".cache" / "wwwdrive"
 OWNED_PATH = STATE_DIR / "tabs.json"
-HUD_STATE_PATH = STATE_DIR / "hud.json"
 OWNED_MAX = 50
 BLANK = ("", "about:blank")
 BROWSER_PAGES = ("chrome:", "chrome-untrusted:", "chrome-extension:", "devtools:")
@@ -79,27 +78,11 @@ def owned_tabs() -> list[str]:
 def remember_owned(target_id: str) -> None:
     """Record a tab this driver opened, so a later url may navigate it."""
     kept = [item for item in owned_tabs() if item != target_id][-(OWNED_MAX - 1):]
-    _write_state(OWNED_PATH, [*kept, target_id])
-
-
-def _write_state(path: Path, value) -> None:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(value))
+        OWNED_PATH.parent.mkdir(parents=True, exist_ok=True)
+        OWNED_PATH.write_text(json.dumps([*kept, target_id]))
     except OSError:
         return
-
-
-def hud_open() -> bool:
-    """Whether the debug panel is expanded. Only an explicit collapse is remembered."""
-    try:
-        return json.loads(HUD_STATE_PATH.read_text()).get("open") is not False
-    except (OSError, ValueError, AttributeError):
-        return True
-
-
-def save_hud_open(opened: bool) -> None:
-    _write_state(HUD_STATE_PATH, {"open": bool(opened)})
 
 
 def choose_tab(found: discover.Discovery, url: str | None, target_id: str | None = None) -> Tab:

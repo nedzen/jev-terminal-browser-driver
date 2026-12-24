@@ -81,7 +81,7 @@ TOOLS = [
 
 
 def debug_default() -> bool:
-    """The overlay is on unless WWWDRIVE_DEBUG=0."""
+    """The status label is on unless WWWDRIVE_DEBUG=0."""
     return os.environ.get("WWWDRIVE_DEBUG", "").strip().lower() not in {"0", "false", "no"}
 
 

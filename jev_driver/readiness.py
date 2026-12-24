@@ -23,8 +23,7 @@ REASON_WHY = {
         "Stopped: two ticks in a row decided with no real preference. The second was discarded, "
         "so nothing was clicked or typed on it. Read the visible text and drive again deliberately."
     ),
-    "covered_target": "Stopped: the target was covered and nothing was typed.",
-    "field_changed": "Stopped: the field changed before the text could be typed.",
+    "covered_target": "Stopped: something covers the target, so nothing was clicked or typed.",
     "click_not_sent": "Stopped: the click was chosen but the page changed before it was sent.",
     "stale_page": "Stopped: the page kept changing before the action could run.",
     "already_followed": (
@@ -50,31 +49,17 @@ REASON_WHY = {
         "Stopped: the run's time budget ran out before the goal was visibly done. "
         "The decision that crossed the deadline was discarded, so nothing was clicked or typed after it."
     ),
-    "scroll_only": (
-        "Stopped: only scrolled, and the goal had no end state to reach. "
-        "The page is below. Use read with scrolls to look at more of it."
-    ),
 }
 
 
-def why_text(status, decision, history, reason=None) -> str:
-    """Operator-facing why for a stop, or for a model DONE/BLOCKED."""
+def why_text(status, reason=None) -> str:
+    """Why the run stopped, in words. Empty while it goes on."""
     if reason in REASON_WHY:
         return REASON_WHY[reason]
-    decision = decision or {}
     if status == "done":
         return "Model chose DONE. Confirm the page; DONE is not proof the goal happened."
-    if status == "blocked" and (decision.get("choice") == "BLOCKED" or decision.get("operation") == "BLOCKED"):
-        return REASON_WHY["model_blocked"]
-    last3 = (history or [])[-3:]
-    if (
-        status == "blocked"
-        and len(last3) == 3
-        and all(item.get("page_changed") is False and item.get("kind") != "wait" for item in last3)
-    ):
-        return "Stopped: three actions in a row left the page unchanged."
     if status == "blocked":
-        return "Stopped before the goal was visibly done."
+        return "Stopped: three actions in a row left the page unchanged."  # the one stop without a reason
     return ""
 
 
@@ -130,22 +115,6 @@ def page_is_shell(text: str | None) -> bool:
     return len(lines) >= 3
 
 
-def done_probability(decision: dict | None) -> float:
-    decision = decision or {}
-    probs = decision.get("operation_probabilities") or {}
-    if "DONE" in probs:
-        try:
-            return float(probs["DONE"])
-        except (TypeError, ValueError):
-            return 0.0
-    if decision.get("choice") != "DONE":
-        return 0.0
-    try:
-        return float(decision.get("confidence") or 0)
-    except (TypeError, ValueError):
-        return 0.0
-
-
 def done_floor_ok(done_p: float, shell: bool, executed) -> bool:
     """The DONE floor: confidence, a real document, and the zero-action bar.
 
@@ -161,26 +130,11 @@ def done_floor_ok(done_p: float, shell: bool, executed) -> bool:
     return True
 
 
-def done_acceptable(decision: dict | None, page: dict | None, *, executed_actions=None) -> bool:
-    """Whether a DONE may end the run (confidence + shell + zero-action floor)."""
-    return done_floor_ok(
-        done_probability(decision),
-        page_is_shell((page or {}).get("text") or ""),
-        executed_actions,
-    )
+def degenerate(probabilities: dict) -> bool:
+    """True when the operation scores show no real preference (low top, narrow gap)."""
+    top, second = sorted(probabilities.values(), reverse=True)[:2]
+    return top < 0.6 and top - second < 0.1
 
-
-def degenerate(decision: dict | None) -> bool:
-    """True when the operation spread has no real preference (low top, narrow gap)."""
-    if not decision:
-        return False
-    probs = decision.get("operation_probabilities") or {}
-    if not probs:
-        return False
-    ranked = sorted(probs.values(), reverse=True)
-    top = ranked[0]
-    gap = top - (ranked[1] if len(ranked) > 1 else 0)
-    return top < 0.6 and gap < 0.1
 
 # BLOCKED end-state rescue: if the run already reached the goal's end state,
 # report done rather than looping on model_blocked. One-sided — false done is worse.
@@ -352,13 +306,10 @@ class Evidence:
     top_op: str | None
     done_p: float
     shell: bool
-    moved_on: bool
     time_budget_spent: bool
     weak_done: int
     degenerate_streak: int
-    looked: int
-    look_budget: int
-    has_browser: bool
+    looks_left: int
     has_scroll_down: bool
     short_page: bool
     model_history: int
@@ -371,7 +322,6 @@ class Verdict:
     """What DriveAgent should do next. Side effects stay in the agent."""
 
     kind: str  # allow | stop | reject_done | look_scroll | look_wait | rescue_done | noop
-    status: str | None = None
     stop_reason: str | None = None
 
 
@@ -382,7 +332,7 @@ ACTED_DONE_EVIDENCE_MAX = 0.8
 def verdict(ev: Evidence) -> Verdict:
     """Finish/stop decision (DriveAgent owns browser I/O)."""
     if ev.degenerate_streak >= LOW_CONFIDENCE_STRIKES:
-        return Verdict("stop", "blocked", "low_confidence")
+        return Verdict("stop", "low_confidence")
 
     if ev.choice == "DONE":
         executed = None if (ev.model_history == 0 and ev.time_budget_spent) else ev.model_history
@@ -399,19 +349,19 @@ def verdict(ev: Evidence) -> Verdict:
         if ev.shell:
             return Verdict("reject_done")
         if ev.weak_done + 1 >= 2:
-            return Verdict("stop", "blocked", "weak_done")
+            return Verdict("stop", "weak_done")
         return Verdict("reject_done")
 
     if ev.choice == "BLOCKED":
-        if ev.looked >= ev.look_budget or not ev.has_browser:
+        if ev.looks_left <= 0:
             if ev.end_state:
-                return Verdict("rescue_done", "done", "end_state_reached")
+                return Verdict("rescue_done")
             return Verdict("noop")
         if ev.shell or ev.short_page:
             return Verdict("look_wait")
         if not ev.has_scroll_down:
             if ev.end_state:
-                return Verdict("rescue_done", "done", "end_state_reached")
+                return Verdict("rescue_done")
             return Verdict("noop")
         return Verdict("look_scroll")
 

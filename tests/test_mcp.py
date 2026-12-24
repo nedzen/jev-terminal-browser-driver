@@ -164,5 +164,5 @@ def test_a_drive_that_only_scrolled_points_to_read():
     """Haiku scrolled CoinMarketCap with twelve drives for what one read collects."""
     scrolls = [{"status": "ready", "last_action": "Scroll down"}] * 3
     done = {"status": "done", "last_action": "DONE"}
-    assert drive_result([*scrolls, done])["next"] == NEXT["scrolled"]
+    assert drive_result([*scrolls, done])["next"] == NEXT["scroll_only"]
     assert drive_result([*scrolls, {"status": "ready", "last_action": "Next page"}, done])["next"] == NEXT["done"]

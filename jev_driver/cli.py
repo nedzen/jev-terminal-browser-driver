@@ -19,12 +19,11 @@ from .drive_agent import DriveAgent
 from .model_wire import MissingValue
 from .questions import MAX_STEPS
 from .read import MAX_SCROLLS, read_tab
-from .readiness import REASON_WHY, degenerate, unsupported_goal, why_text
-from .result import build_tick_row
+from .readiness import unsupported_goal, why_text
+from .result import PAGE_TEXT_LIMIT
 from .runlog import write_event
 from .session import page_session
 from .tabs import NoPage, site_in
-from .trace import build_trace_record, last_decision
 
 FAULTS = (ValueError, RuntimeError, TimeoutError)  # OpenFailed and NoPage are RuntimeErrors
 FAULT_REASONS = {NoPage: "no_page", OpenFailed: "no_browser", MissingValue: "missing_value"}
@@ -35,84 +34,67 @@ def _emit(row: dict) -> None:
     print(json.dumps(row), flush=True)
 
 
-def tick_record(snap: dict, **overrides) -> dict:
-    """One tick row: what just happened, plus the page text on a stopping tick."""
-    history = snap.get("history") or []
-    decision = last_decision(snap)
-    last = history[-1] if history else None
-    page = snap.get("page") or {}
-    choice = decision.get("choice")
-    status = overrides.get("status") or snap.get("status")
-    stopped = snap.get("status") in {"done", "blocked"}
-    if stopped and (choice in {"DONE", "BLOCKED"} or snap.get("stop_reason") or not last):
-        last_action = choice if choice in {"DONE", "BLOCKED"} else snap["status"].upper()
-        usage = decision.get("usage") or {}
-    else:
-        last_action = (last or {}).get("action")
-        usage = (last or {}).get("usage") or {}
-    reason = snap.get("stop_reason")
-    fields = {
-        "why": why_text(snap.get("status"), decision, history, reason) or _step_why(last),
-        "reason": reason,
-        "omitted_actions": page.get("omitted_actions"),
-        "degenerate": True if degenerate(decision) else None,
+def _row(agent) -> dict:
+    """What just happened, plus the page text once the run has stopped."""
+    decision, page = agent.decision, agent.page
+    last = agent.history[-1] if agent.history else None
+    stopped = agent.status != "ready"
+    ended = stopped and (agent.reason or decision.get("choice") in {"DONE", "BLOCKED"})
+    row = {
+        "status": agent.status,
+        "url": page["url"],
+        "last_action": agent.status.upper() if ended else last and last["action"],
+        "elapsed_ms": agent.elapsed_ms,
+        "reason": agent.reason,
+        "why": why_text(agent.status, agent.reason) or _step_why(last),
+        "page_text": page["text"][:PAGE_TEXT_LIMIT] if stopped else None,
     }
-    if status in {"done", "blocked"} or reason:
-        fields["page_text"] = page.get("text") or ""
-    fields.update({key: value for key, value in overrides.items() if value is not None})
-    return build_tick_row(
-        {
-            "status": status,
-            "url": page.get("url"),
-            "last_action": last_action,
-            "elapsed_ms": snap.get("elapsed_ms"),
-            "usage": usage,
-        },
-        **fields,
-    )
+    return {key: value for key, value in row.items() if value is not None}
 
 
 def _step_why(last: dict | None) -> str:
     if not last:
         return ""
-    changed = {True: " (page changed)", False: " (page unchanged)"}.get(last.get("page_changed"), "")
-    return f"{last.get('operation') or last.get('kind') or 'acted'} {last.get('action') or ''}".strip() + changed
+    return f"{last['operation']} {last['action']} (page {'changed' if last['page_changed'] else 'unchanged'})"
 
 
-def _final_page(snap: dict, browser) -> dict | None:
-    """The page as it is now, after DONE: a page that moved must not be reported as it was."""
-    try:
-        fresh = browser.observe(screenshot=False)
-        return {**snap, "page": fresh} if isinstance(fresh, dict) and fresh.get("url") else snap
-    except Exception:  # a re-read must never turn a finished run into a crash
-        return snap
+def _ranked(probabilities: dict | None) -> list[dict]:
+    top = sorted((probabilities or {}).items(), key=lambda item: -item[1])[:8]
+    return [{"name": name, "p": round(p, 3)} for name, p in top]
 
 
-def _tick_loop(args, agent) -> int:
+def _ticks(args, agent) -> int:
     """Run ticks until done, blocked, or out of steps. Returns the exit code."""
 
-    def emit(snap, **overrides):
-        row = tick_record(snap, **overrides)
-        write_event(build_trace_record(row, last_decision(snap), goal=args.goal))
+    def emit():
+        row, decision = _row(agent), agent.decision
+        write_event({
+            "event": "tick", "goal": args.goal, **row,
+            **{key: decision.get(key) for key in ("model", "confidence", "latency_ms", "usage")},
+            "ranked_ops": _ranked(decision.get("operation_probabilities")),
+            "ranked_targets": _ranked(decision.get("target_probabilities")),
+        })
         _emit(row)
 
-    snap = agent.snapshot()
-    refused = unsupported_goal(args.goal)
-    if refused:
-        emit({**snap, "status": "blocked", "stop_reason": refused})
+    agent.reason = unsupported_goal(args.goal)
+    if agent.reason:
+        agent.status = "blocked"
+        emit()
         return 1
-    for _step in range(args.max_steps):
-        snap = agent.command("tick")
-        if snap.get("status") == "done":
-            emit(_final_page(snap, agent.browser))
-            return 0
-        emit(snap)
-        if snap.get("status") == "blocked":
-            return 1
-    kinds = {item.get("kind") for item in snap.get("history") or []}
-    why = REASON_WHY["scroll_only" if kinds and kinds <= {"scroll", "wait"} else "max_steps"]
-    emit(snap, status="blocked", reason="max_steps", why=why)
-    return 1
+    for step in range(args.max_steps):
+        agent.tick()
+        if agent.status == "done":
+            try:  # a page that moved must not be reported as it was
+                agent.page = agent.browser.observe()
+            except FAULTS:
+                pass
+        elif agent.status == "ready" and step == args.max_steps - 1:
+            agent.status = "blocked"
+            agent.reason = "max_steps"
+        emit()
+        if agent.status != "ready":
+            break
+    return 0 if agent.status == "done" else 1
 
 
 def _drive(args) -> int:
@@ -124,7 +106,7 @@ def _drive(args) -> int:
         write_event({**event, "stage": "start", "version": __version__})
         agent = DriveAgent(tab, args.goal, debug=args.debug, time_budget_s=args.time_budget_s)
         try:
-            return _tick_loop(args, agent)
+            return _ticks(args, agent)
         finally:
             agent.close()
             write_event({**event, "stage": "finish"})
@@ -175,7 +157,8 @@ def parse_args(argv=None):
     page.add_argument("--url", help="Page to open. Omit to use the tab that is showing.")
     page.add_argument("--target", dest="target_id", help="Attach to this CDP target id instead.")
     page.add_argument("--cdp", dest="cdp_url", help="Attach to a browser you started, by CDP URL.")
-    page.add_argument("--debug", action=argparse.BooleanOptionalAction, default=False, help="Show the overlay.")
+    page.add_argument("--debug", action=argparse.BooleanOptionalAction, default=False,
+                      help="Say on the page what is being done.")
     drive = commands.add_parser("drive", parents=[page], help="Click, type and scroll until a goal is done.")
     drive.add_argument("--goal", required=True)
     drive.add_argument("--max-steps", type=_bounded(1, MAX_STEPS), default=20)
